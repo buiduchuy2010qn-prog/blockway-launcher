@@ -200,6 +200,10 @@
     const pw = Math.ceil(vw / pxScale);
     const ph = Math.ceil(vh / pxScale);
 
+    const renderKey = `${theme}:${pw}x${ph}`;
+    if (canvas.dataset.renderedKey === renderKey) return;
+    canvas.dataset.renderedKey = renderKey;
+
     if (canvas.width !== pw || canvas.height !== ph) {
       canvas.width = pw;
       canvas.height = ph;

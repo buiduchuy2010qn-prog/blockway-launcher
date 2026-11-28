@@ -1,4 +1,4 @@
-# ⚡ BlockWay Launcher v42.7.0 PRO — Pure Horizon Glass Unified Edition (`blockway-launcher`)
+# ⚡ BlockWay Launcher v42.8.0 PRO — Pure Horizon Glass Unified Edition (`blockway-launcher`)
 
 <p align="center">
   <img src="src/ui/app-banner.png" alt="BlockWay Launcher — Every World, One Place" width="100%" style="border-radius:14px;" />
@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://buiduchuy2010qn-prog.github.io/blockway-launcher/"><img src="https://img.shields.io/badge/Official_Website-BlockWay_Launcher-0284c7?style=for-the-badge" alt="Website" /></a>
-  <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher/releases/latest"><img src="https://img.shields.io/badge/Release-v42.7.0_PRO-6b4bff?style=for-the-badge" alt="Latest Release" /></a>
+  <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher/releases/latest"><img src="https://img.shields.io/badge/Release-v42.8.0_PRO-6b4bff?style=for-the-badge" alt="Latest Release" /></a>
   <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher"><img src="https://img.shields.io/badge/Minecraft_1.7.10_to_26.3-8_Core_Loaders_+_Horizon_Rust-f97316?style=for-the-badge" alt="8 Core Loaders" /></a>
 </p>
 
@@ -15,6 +15,14 @@
 🌐 **Trang chủ chính thức:** **[https://buiduchuy2010qn-prog.github.io/blockway-launcher/](https://buiduchuy2010qn-prog.github.io/blockway-launcher/)**
 
 ---
+
+## ✨ Điểm mới trong `v42.8.0 PRO` (Zero-Lag Install, Non-Blocking Worker Unpack & GPU Hibernation)
+
+- **⚡ Xóa bỏ điểm nghẽn Cài đặt ban đầu, Giao diện Launcher & Vào game (`v42.8.0 PRO`):**
+  - **Không còn đứng app khi cài Java / Nhân Rust:** Tách giải nén `.zip`/`.tar.gz` sang Worker Thread / `spawn` bất đồng bộ (`extractArchiveOffThread`) kèm băm tệp streaming (`hashFileAsync`), đồng thời trì hoãn nạp module backend + kiểm tra OTA ngầm tới sau khi cửa sổ hiển thị xong để mở app tức thì.
+  - **Lướt Kho Mod mượt, không tải ngầm `.jar` hàng loạt:** Bật `probeOnly: true` khi hiển thị thẻ Mod ở chế độ Nhân Rust — chỉ kiểm tra metadata & Datapack Modrinth thay vì tải từng tệp `.jar` tới 20 MB vào `.staging` chỉ để gắn nhãn.
+  - **Bảo vệ chống khựng Swap/Pagefile & Tôn trọng VSync/FPS người chơi:** Chỉ bật `-XX:+AlwaysPreTouch` và `-Xms 1024M` khi máy `>= 16 GB` RAM và còn tối thiểu `allocatedRamGB + 2.5 GB` RAM trống; tự tính trần `maxFps` an toàn cho `options.txt` / `horizon-graphics.txt` bằng `onlyIfMissingKeys` để không ghi đè thiết lập VSync/FPS người dùng chỉnh trong game; giảm đồng thời worker tải asset (12 luồng) để tránh nghẽn đĩa/Antivirus.
+  - **Kính mờ 12px nhẹ GPU & Đóng băng hoàn toàn khi đang chơi:** Bật `backgroundThrottling: true` (gỡ cờ ép chạy nền), cache telemetry `sys:info` 120 giây (polling `10s`), hạ bán kính `backdrop-filter` xuống `12px` và kích hoạt `html.is-gameplay-hibernated` tắt toàn bộ blur/animation/canvas khi vào Minecraft.
 
 ## ✨ Điểm mới trong `v42.7.0 PRO` (Full-App Audit Fixes, Hardened Security & Zero-Clip Horizon Glass UI)
 

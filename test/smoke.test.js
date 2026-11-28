@@ -1186,3 +1186,72 @@ test('18. v42.7.0 PRO Full-App Audit Fixes: Engine, Security, Auth, IPC & Zero-C
   assert.equal(html.includes('0% GPU'), false, 'index.html must not contain unverified 0% GPU text');
   assert.equal(html.includes('260 FPS • 0ms'), false, 'index.html must not contain unverified 260 FPS • 0ms text');
 });
+
+test('19. v42.8.0 PRO Zero-Lag Install, Non-Blocking Worker Unpack, Metadata Mod Probes & GPU Hibernation', async () => {
+  const engine = require('../src/launcher-engine');
+  const AdmZip = require('adm-zip');
+  const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/main.js'), 'utf8');
+  const storeFeaturesSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/ui/store-features.js'), 'utf8');
+  const glassCss = fs.readFileSync(path.join(REPO_ROOT, 'src/ui/horizon-glass.css'), 'utf8');
+
+  // 19a. Streaming hashFileAsync & off-thread extractArchiveOffThread (plus Zip-Slip guard)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-v4280-test-'));
+  try {
+    const samplePath = path.join(tmpDir, 'sample.bin');
+    const sampleBuf = Buffer.from('blockway-streaming-hash-check');
+    fs.writeFileSync(samplePath, sampleBuf);
+    const expSha256 = crypto.createHash('sha256').update(sampleBuf).digest('hex').toLowerCase();
+    const expSha1 = crypto.createHash('sha1').update(sampleBuf).digest('hex').toLowerCase();
+    assert.equal(await engine.hashFileAsync(samplePath, 'sha256'), expSha256);
+    assert.equal(await engine.hashFileAsync(samplePath, 'sha1'), expSha1);
+
+    const safeZipPath = path.join(tmpDir, 'worker-test.zip');
+    const zip = new AdmZip();
+    zip.addFile('bin/hello.txt', Buffer.from('worker-ok', 'utf8'));
+    zip.addFile('crates/skip.rs', Buffer.from('fn unused() {}', 'utf8'));
+    zip.writeZip(safeZipPath);
+    const extractOut = path.join(tmpDir, 'out');
+    await engine.extractArchiveOffThread(safeZipPath, extractOut, { skipDevDirs: true });
+    assert.equal(fs.readFileSync(path.join(extractOut, 'bin', 'hello.txt'), 'utf8'), 'worker-ok');
+    assert.equal(fs.existsSync(path.join(extractOut, 'crates', 'skip.rs')), false);
+
+    const evilZipPath = path.join(tmpDir, 'evil.zip');
+    const evilZip = new AdmZip();
+    evilZip.addFile('escaped.txt', Buffer.from('pwned', 'utf8'));
+    evilZip.getEntries()[0].entryName = '../escaped.txt';
+    evilZip.writeZip(evilZipPath);
+    await assert.rejects(
+      () => engine.extractArchiveOffThread(evilZipPath, extractOut),
+      /Zip-Slip/i
+    );
+    assert.equal(fs.existsSync(path.join(tmpDir, 'escaped.txt')), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 19b. Smart Anti-Swap AlwaysPreTouch gating
+  assert.equal(
+    engine.buildMultiCoreSmoothExitArgs(8, 21, { totalMemGB: 8, allocatedRamGB: 4 }).includes('-XX:+AlwaysPreTouch'),
+    false,
+    '8GB total RAM systems must omit -XX:+AlwaysPreTouch'
+  );
+  assert.equal(
+    engine.buildMultiCoreSmoothExitArgs(16, 21, { totalMemGB: 16, allocatedRamGB: 6, freeMemGB: 4 }).includes('-XX:+AlwaysPreTouch'),
+    false,
+    'Insufficient free RAM headroom must omit -XX:+AlwaysPreTouch'
+  );
+  assert.equal(
+    engine.buildMultiCoreSmoothExitArgs(16, 17, { totalMemGB: 16, allocatedRamGB: 4 }).includes('-XX:+AlwaysPreTouch'),
+    true,
+    '16GB total RAM with omitted freeMemGB must preserve -XX:+AlwaysPreTouch'
+  );
+
+  // 19c. Background throttling, cached sys:info, metadata mod probe & 12px frosted blur + gameplay hibernation
+  assert.equal(mainSrc.includes('disable-renderer-backgrounding'), false);
+  assert.equal(mainSrc.includes('disable-background-timer-throttling'), false);
+  assert.ok(mainSrc.includes('backgroundThrottling: true'));
+  assert.ok(mainSrc.includes('_staticSysCache'));
+  assert.ok(storeFeaturesSrc.includes('probeOnly: true'));
+  assert.ok(glassCss.includes('blur(12px)'));
+  assert.ok(glassCss.includes('html.is-gameplay-hibernated'));
+});

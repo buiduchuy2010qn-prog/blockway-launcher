@@ -1,7 +1,7 @@
 {
   "name": "blockway-launcher",
-  "version": "42.7.0",
-  "description": "BlockWay Launcher v42.7.0 PRO — Full-App Audit Fixes, Hardened Auth/World/Engine IPC & Zero-Clip Horizon Glass UI • Every World, One Place.",
+  "version": "42.8.0",
+  "description": "BlockWay Launcher v42.8.0 PRO — Zero-Lag Install, Worker Unpack, Metadata Mod Probes, Smart JVM Memory & GPU Hibernation • Every World, One Place.",
   "homepage": "https://buiduchuy2010qn-prog.github.io/blockway-launcher/",
   "repository": {
     "type": "git",

@@ -1705,7 +1705,8 @@ async function loadModrinthStore(append = false) {
               slug: slugVal,
               mcVersion: activeVer,
               gameDir: target.dir,
-              rootDir: state.gameDir
+              rootDir: state.gameDir,
+              probeOnly: true
             });
             if (slugVal) _horizonUiProbeCache.set(slugVal.toLowerCase(), chk);
             if (currentRenderSeq !== _horizonProbeRenderSeq || !b.isConnected) return;

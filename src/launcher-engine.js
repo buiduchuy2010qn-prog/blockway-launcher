@@ -84,7 +84,7 @@ const httpsKeepAliveAgent = new https.Agent({ keepAlive: true, maxSockets: 8, ke
 function fetchJson(url, redirectsLeft = 6) {
   return new Promise((resolve, reject) => {
     const req = https
-      .get(url, { agent: httpsKeepAliveAgent, timeout: 25000, headers: { 'User-Agent': 'BlockWay-Launcher/42.7.0 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)' } }, (res) => {
+      .get(url, { agent: httpsKeepAliveAgent, timeout: 25000, headers: { 'User-Agent': 'BlockWay-Launcher/42.8.0 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)' } }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
           if (redirectsLeft <= 0) return reject(new Error(`Quá nhiều chuyển hướng HTTP: ${url}`));
@@ -237,7 +237,7 @@ function getPlatformJavaSearchRoots(customGameDir) {
 }
 
 const _detectJavaCache = new Map();
-const DETECT_JAVA_TTL_MS = 60 * 1000;
+const DETECT_JAVA_TTL_MS = 10 * 60 * 1000;
 
 function detectJavaPath(customGameDir, mcVersion = '1.21.4') {
   const cacheKey = `${customGameDir || ''}::${mcVersion || ''}`;
@@ -449,6 +449,114 @@ function extractZipSafely(archivePathOrZip, destDir, options = {}) {
   return root;
 }
 
+function hashFileAsync(filePath, algo = 'sha256') {
+  return new Promise((resolve) => {
+    if (!filePath || !fs.existsSync(filePath)) return resolve('');
+    const hash = crypto.createHash(algo);
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', () => resolve(''));
+    stream.on('end', () => resolve(hash.digest('hex').toLowerCase()));
+  });
+}
+
+function runSpawnAsync(cmd, args, opts = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { windowsHide: true, stdio: 'ignore', ...opts });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`${cmd} exited with code ${code}`));
+    });
+  });
+}
+
+async function extractArchiveOffThread(archivePath, destDir, { skipDevDirs = false, isTarGz = false } = {}) {
+  if (!archivePath || !fs.existsSync(archivePath)) {
+    throw new Error('Không tìm thấy tệp nén để giải nén.');
+  }
+  const root = path.resolve(String(destDir || ''));
+  if (!root) throw new Error('Thiếu thư mục đích để giải nén.');
+  fs.mkdirSync(root, { recursive: true });
+  if (isTarGz) {
+    await runSpawnAsync('tar', ['-xzf', archivePath, '-C', root]);
+    return root;
+  }
+  const admZipPath = require.resolve('adm-zip');
+  const workerCode = `
+    const { workerData, parentPort } = require('node:worker_threads');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const AdmZip = require(workerData.admZipPath);
+    const zip = new AdmZip(workerData.archivePath);
+    const root = workerData.root;
+    for (const entry of zip.getEntries()) {
+      const rawEntryName = String(entry.entryName || '').replace(/\\\\/g, '/');
+      if (!rawEntryName || rawEntryName.includes('\\0')) continue;
+      const cleanRel = rawEntryName.replace(/^\\/+/, '');
+      const resolvedTarget = path.resolve(root, cleanRel);
+      const relCheck = path.relative(root, resolvedTarget);
+      if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+        throw new Error('Chặn tệp nén chứa đường dẫn vượt quyền (Zip-Slip): ' + rawEntryName);
+      }
+      if (workerData.skipDevDirs && /(^|\\/)(crates|tools|exporters)\\//i.test(cleanRel)) {
+        continue;
+      }
+      if (entry.isDirectory || rawEntryName.endsWith('/')) {
+        fs.mkdirSync(resolvedTarget, { recursive: true });
+      } else {
+        fs.mkdirSync(path.dirname(resolvedTarget), { recursive: true });
+        fs.writeFileSync(resolvedTarget, entry.getData());
+      }
+    }
+    parentPort.postMessage({ ok: true });
+  `;
+  try {
+    const { Worker } = require('node:worker_threads');
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const worker = new Worker(workerCode, {
+        eval: true,
+        workerData: {
+          archivePath: path.resolve(archivePath),
+          root,
+          skipDevDirs: Boolean(skipDevDirs),
+          admZipPath
+        }
+      });
+      worker.on('message', () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      });
+      worker.on('error', (err) => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
+      worker.on('exit', (code) => {
+        if (!settled) {
+          settled = true;
+          if (code === 0) resolve();
+          else reject(new Error(`Worker giải nén dừng với mã ${code}`));
+        }
+      });
+    });
+    return root;
+  } catch (err) {
+    if (/Zip-Slip/i.test(String(err?.message || ''))) throw err;
+    return extractZipSafely(
+      archivePath,
+      root,
+      skipDevDirs
+        ? { filterEntry: (cleanRel) => !/(^|\/)(crates|tools|exporters)\//i.test(cleanRel) }
+        : {}
+    );
+  }
+}
+
 async function downloadPortableJava(gameDir, major, onStatus) {
   const jreRoot = path.join(gameDir || getDefaultGameDir(), 'runtimes', `jre-${major}`);
   const existing = findJavawInDir(jreRoot, 4).find((p) => getJavaMajorVersion(p) === major);
@@ -463,28 +571,26 @@ async function downloadPortableJava(gameDir, major, onStatus) {
   const adoptiumUrl = `https://api.adoptium.net/v3/binary/latest/${major}/ga/${osName}/${archName}/jre/hotspot/normal/eclipse`;
   await downloadFile(adoptiumUrl, archivePath);
   onStatus?.(`☕ Đang giải nén Java ${major} Runtime...`);
-  let extracted = false;
   if (archiveExt === 'zip') {
     try {
-      extractZipSafely(archivePath, jreRoot);
-      extracted = true;
+      await extractArchiveOffThread(archivePath, jreRoot, { isTarGz: false });
     } catch (zipErr) {
       if (/Zip-Slip/i.test(String(zipErr?.message || ''))) throw zipErr;
-    }
-    if (!extracted && process.platform === 'win32') {
-      const safeSrc = archivePath.replace(/'/g, "''");
-      const safeDst = jreRoot.replace(/'/g, "''");
-      require('child_process').execFileSync(
-        'powershell.exe',
-        ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${safeSrc}' -DestinationPath '${safeDst}' -Force`],
-        { stdio: 'ignore' }
-      );
-      extracted = true;
+      if (process.platform === 'win32') {
+        const safeSrc = archivePath.replace(/'/g, "''");
+        const safeDst = jreRoot.replace(/'/g, "''");
+        await runSpawnAsync('powershell.exe', [
+          '-NoProfile',
+          '-Command',
+          `Expand-Archive -LiteralPath '${safeSrc}' -DestinationPath '${safeDst}' -Force`
+        ]);
+      } else {
+        throw zipErr;
+      }
     }
   } else {
     try {
-      require('child_process').execFileSync('tar', ['-xzf', archivePath, '-C', jreRoot], { stdio: 'ignore' });
-      extracted = true;
+      await extractArchiveOffThread(archivePath, jreRoot, { isTarGz: true });
     } catch (_) {}
   }
   try { fs.unlinkSync(archivePath); } catch (_) {}
@@ -628,9 +734,12 @@ function buildMultiCoreSmoothExitArgs(cpuCores = os.cpus().length, javaMajor = 1
     ? Math.max(2, Math.min(10, cores <= 4 ? cores : Math.ceil(cores * 0.65)))
     : Math.max(2, Math.min(8, cores <= 4 ? cores : Math.ceil(cores * 0.65)));
   const concGc = Math.max(1, Math.min(4, Math.floor(parallelGc / 2)));
+  const hasHeadroom = safeOpts.freeMemGB == null
+    || Number(safeOpts.freeMemGB) >= (Number(safeOpts.allocatedRamGB) || 4) + 2.5;
   const enablePreTouch = !safeOpts.gentleMode
-    && Number(safeOpts.totalMemGB) >= 10
-    && Number(safeOpts.allocatedRamGB) >= 3.5;
+    && Number(safeOpts.totalMemGB) >= 16
+    && Number(safeOpts.allocatedRamGB) >= 3.5
+    && hasHeadroom;
 
   // Do NOT artificially cap MaxDirectMemorySize or MaxMetaspaceSize so LWJGL/OpenGL chunk UBOs and ResourcePack reloads never crash!
   // Verified 100% compatible with Java 8, Java 17, and Java 21+ (Temurin 21.0.12+).
@@ -2519,7 +2628,7 @@ function saveHorizonModrinthCheckCache(engineRoot, cacheObj) {
   } catch (_) {}
 }
 
-async function checkModrinthForHorizonRust({ slug, mcVersion = '26.3', gameDir = '', rootDir = '' } = {}) {
+async function checkModrinthForHorizonRust({ slug, mcVersion = '26.3', gameDir = '', rootDir = '', probeOnly = false } = {}) {
   const cleanSlug = String(slug || '').trim().toLowerCase();
   if (!cleanSlug) return { ok: false, canRunOnRust: false, verdict: 'no', kind: 'java_code' };
 
@@ -2588,8 +2697,8 @@ async function checkModrinthForHorizonRust({ slug, mcVersion = '26.3', gameDir =
         return { ok: true, slug: cleanSlug, ...neg };
       }
 
-      // Large pure Datapack (> 2.5 MB, e.g. Dungeons and Taverns / Terralith): verified 100% pure JSON/mcfunction Datapack without downloading 20 MB upfront!
-      if (isDatapackRelease && (Number(fileObj.size) || 0) > 2.5 * 1024 * 1024) {
+      // Pure Datapack release (e.g. Dungeons and Taverns / Terralith): verified Datapack without downloading upfront!
+      if (isDatapackRelease) {
         const posDp = {
           schema: 1,
           checkedAt: Date.now(),
@@ -2607,6 +2716,17 @@ async function checkModrinthForHorizonRust({ slug, mcVersion = '26.3', gameDir =
         cache[cleanSlug] = posDp;
         saveHorizonModrinthCheckCache(effectiveEngineRoot, cache);
         return { ok: true, slug: cleanSlug, ...posDp };
+      }
+
+      if (probeOnly) {
+        return {
+          ok: true,
+          slug: cleanSlug,
+          canRunOnRust: false,
+          verdict: 'no',
+          kind: 'java_code',
+          summary: 'Mod mã máy Java (chọn Fabric / Forge để cài)'
+        };
       }
 
       // Huge pure-Java .jar (> 20 MB) with no datapack release
@@ -6934,6 +7054,7 @@ async function launchMinecraft(config, callbacks = {}) {
 
   const resolvedJava = await ensureJavaRuntime(rootDir, mcVersion, javaPath, callbacks.onStatus);
   const totalMemGB = Math.round((os.totalmem() / 1073741824) * 10) / 10;
+  const freeMemGBNow = Math.round((os.freemem() / 1073741824) * 10) / 10;
   const ramCoach = computeSmartRamAndJvmAdvice({
     gameDir: rootDir,
     instanceDir: gameDirectory !== rootDir ? gameDirectory : '',
@@ -6956,6 +7077,7 @@ async function launchMinecraft(config, callbacks = {}) {
         ? ramCoach.jvmArgs
         : buildMultiCoreSmoothExitArgs(cpuCores, launchJavaMajor, {
           totalMemGB,
+          freeMemGB: freeMemGBNow,
           allocatedRamGB: effectiveRamGB,
           gentleMode: Boolean(potatoGraphicsPreset)
         })
@@ -6990,8 +7112,8 @@ async function launchMinecraft(config, callbacks = {}) {
   const launcher = new Client();
 
   const maxHeapMB = Math.max(1024, Math.round(effectiveRamGB * 1024));
-  const minHeapMB = (os.totalmem() >= 10 * 1073741824 && effectiveRamGB >= 3.5)
-    ? Math.min(2048, Math.max(1024, Math.round(effectiveRamGB * 512)))
+  const minHeapMB = (totalMemGB >= 16 && freeMemGBNow >= effectiveRamGB + 2.5)
+    ? 1024
     : 512;
 
   const launchOpts = {
@@ -13002,8 +13124,9 @@ async function installCoopComboPack({
 }
 
 /* ---------------- Upgrade 5: Smart RAM & Generational ZGC / G1GC Coach ---------------- */
-function buildGenerationalZgcArgs(javaMajor, cpuCores = os.cpus().length) {
+function buildGenerationalZgcArgs(javaMajor, cpuCores = os.cpus().length, opts = {}) {
   const concThreads = Math.max(2, Math.min(6, Math.floor(cpuCores / 2)));
+  const safeOpts = (opts && typeof opts === 'object') ? opts : {};
   const args = [
     '-XX:+UnlockExperimentalVMOptions',
     '-XX:+UseZGC'
@@ -13015,8 +13138,12 @@ function buildGenerationalZgcArgs(javaMajor, cpuCores = os.cpus().length) {
   if (Number(javaMajor) >= 24) {
     args.push('-XX:+UseCompactObjectHeaders');
   }
+  const hasHeadroom = safeOpts.freeMemGB == null
+    || Number(safeOpts.freeMemGB) >= (Number(safeOpts.allocatedRamGB) || 4) + 2.5;
+  if (!safeOpts.gentleMode && (safeOpts.totalMemGB == null || Number(safeOpts.totalMemGB) >= 16) && hasHeadroom) {
+    args.push('-XX:+AlwaysPreTouch');
+  }
   args.push(
-    '-XX:+AlwaysPreTouch',
     '-XX:ZUncommitDelay=45',
     `-XX:ConcGCThreads=${concThreads}`,
     '-XX:ReservedCodeCacheSize=512m',
@@ -13147,14 +13274,16 @@ function computeSmartRamAndJvmAdvice({
     : `Low-Pause G1GC (Đa nhân ${cpuCores} luồng)`;
 
   let jvmArgs;
+  const gcAdviceOpts = {
+    totalMemGB,
+    freeMemGB,
+    allocatedRamGB: effectiveRamGB,
+    gentleMode: Boolean(gentleMode)
+  };
   if (useGenZgc) {
-    jvmArgs = buildGenerationalZgcArgs(javaMajor, cpuCores);
+    jvmArgs = buildGenerationalZgcArgs(javaMajor, cpuCores, gcAdviceOpts);
   } else {
-    jvmArgs = buildMultiCoreSmoothExitArgs(cpuCores, javaMajor, {
-      totalMemGB,
-      allocatedRamGB: effectiveRamGB,
-      gentleMode: Boolean(gentleMode)
-    });
+    jvmArgs = buildMultiCoreSmoothExitArgs(cpuCores, javaMajor, gcAdviceOpts);
     if (javaMajor >= 17 && !jvmArgs.some((a) => a.startsWith('-XX:G1PeriodicGCInterval='))) {
       jvmArgs.push('-XX:G1PeriodicGCInterval=60000');
     }
@@ -13253,7 +13382,7 @@ function fetchBufferHttps(url, timeoutMs = 12000, redirectsLeft = 6, allowedHost
     if (Array.isArray(allowedHosts) && !allowedHosts.some((h) => parsedUrl.hostname === h || parsedUrl.hostname.endsWith(`.${h}`))) {
       return reject(new Error('Nguồn chuyển hướng không nằm trong danh sách máy chủ cho phép.'));
     }
-    const req = https.get(safeUrl, { headers: { 'User-Agent': 'BlockWay-Launcher/42.7.0' }, timeout: timeoutMs }, (res) => {
+    const req = https.get(safeUrl, { headers: { 'User-Agent': 'BlockWay-Launcher/42.8.0' }, timeout: timeoutMs }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
         if (redirectsLeft <= 0) return reject(new Error('Quá nhiều chuyển hướng khi tải Skin.'));
@@ -15641,8 +15770,8 @@ async function upgradeHorizonEngine({ rootDir, force = false, callbacks = {} } =
   let haveValidArchive = false;
   if (expectedSha && fs.existsSync(archivePath) && fs.statSync(archivePath).size > 5 * 1024 * 1024) {
     try {
-      const cachedSha = crypto.createHash('sha256').update(fs.readFileSync(archivePath)).digest('hex').toLowerCase();
-      if (cachedSha === expectedSha) haveValidArchive = true;
+      const cachedSha = await hashFileAsync(archivePath, 'sha256');
+      if (cachedSha && cachedSha === expectedSha) haveValidArchive = true;
     } catch (_) {}
   }
 
@@ -15665,8 +15794,8 @@ async function upgradeHorizonEngine({ rootDir, force = false, callbacks = {} } =
         try { fs.unlinkSync(archivePath); } catch (_) {}
         throw new Error('Mã băm SHA-256 trong manifest Nhân BlockWay Rust không hợp lệ.');
       }
-      const actualSha = crypto.createHash('sha256').update(fs.readFileSync(archivePath)).digest('hex').toLowerCase();
-      if (actualSha !== expectedSha) {
+      const actualSha = await hashFileAsync(archivePath, 'sha256');
+      if (!actualSha || actualSha !== expectedSha) {
         try { fs.unlinkSync(archivePath); } catch (_) {}
         throw new Error(`Mã băm SHA-256 gói Nhân BlockWay Rust không khớp (kỳ vọng ${expectedSha.slice(0, 12)}, thực tế ${actualSha.slice(0, 12)}).`);
       }
@@ -15678,9 +15807,10 @@ async function upgradeHorizonEngine({ rootDir, force = false, callbacks = {} } =
   }
 
   callbacks.onStatus?.('🦀 Đang cập nhật mã máy BlockWay Rust (giữ nguyên tài nguyên game đã chuẩn bị)...');
-  extractZipSafely(archivePath, st.baseHorizonDir, st.isPrepared ? {
-    filterEntry: (cleanRel) => !/(^|\/)(crates|tools|exporters)\//i.test(cleanRel)
-  } : {});
+  await extractArchiveOffThread(archivePath, st.baseHorizonDir, {
+    skipDevDirs: Boolean(st.isPrepared),
+    isTarGz: Boolean(spec.isTarGz)
+  });
   try { fs.unlinkSync(archivePath); } catch (_) {}
 
   _horizonLaunchApiCache.clear();
@@ -16584,11 +16714,9 @@ async function ensureHorizonEnginePrepared({ rootDir, callbacks = {}, autoUpgrad
     }
 
     callbacks.onStatus?.('🦀 Đang giải nén Nhân BlockWay Rust (Vulkan / DirectX 12)...');
-    if (spec.isTarGz) {
-      require('child_process').execFileSync('tar', ['-xzf', archivePath, '-C', st.baseHorizonDir], { stdio: 'ignore' });
-    } else {
-      extractZipSafely(archivePath, st.baseHorizonDir);
-    }
+    await extractArchiveOffThread(archivePath, st.baseHorizonDir, {
+      isTarGz: Boolean(spec.isTarGz)
+    });
     try { fs.unlinkSync(archivePath); } catch (_) {}
     _horizonLaunchApiCache.clear();
 
@@ -16622,7 +16750,7 @@ async function ensureHorizonEnginePrepared({ rootDir, callbacks = {}, autoUpgrad
     return st;
   }
 
-  // 3. Prepare Minecraft 26.3 Vanilla artifacts + server.jar + Java 25 for horizon-prepare
+  // 3. Prepare Minecraft 26.3 Vanilla artifacts + server.jar + Java 25 for horizon-prepare exporter step
   const targetMc = st.targetMcVersion || '26.3';
   const mcLock = st.lockData?.minecraft || {};
   const manifestSha1 = String(mcLock.manifest_sha1 || '11f1aefe473eefba0af62e3286c33b692807b2eb').toLowerCase();
@@ -16638,7 +16766,7 @@ async function ensureHorizonEnginePrepared({ rootDir, callbacks = {}, autoUpgrad
   const verDir = path.join(effectiveRoot, 'versions', targetMc);
   fs.mkdirSync(verDir, { recursive: true });
   const verJsonPath = path.join(verDir, `${targetMc}.json`);
-  const existingManifestSha1 = sha1FileSync(verJsonPath);
+  const existingManifestSha1 = await hashFileAsync(verJsonPath, 'sha1');
   if (!existingManifestSha1 || !acceptedManifestSha1s.has(existingManifestSha1)) {
     callbacks.onStatus?.(`🦀 Đang đồng bộ cấu hình gốc Minecraft ${targetMc} từ Mojang...`);
     const pinnedManifestUrl = `https://piston-meta.mojang.com/v1/packages/${manifestSha1}/${targetMc}.json`;
@@ -16657,7 +16785,7 @@ async function ensureHorizonEnginePrepared({ rootDir, callbacks = {}, autoUpgrad
   // 3b. Ensure versions/<targetMc>/<targetMc>.jar (client.jar)
   const clientJarPath = path.join(verDir, `${targetMc}.jar`);
   const expectedClientSha1 = clientSha1 || String(vJson?.downloads?.client?.sha1 || '').toLowerCase();
-  if (!fs.existsSync(clientJarPath) || (expectedClientSha1 && sha1FileSync(clientJarPath) !== expectedClientSha1)) {
+  if (!fs.existsSync(clientJarPath) || (expectedClientSha1 && (await hashFileAsync(clientJarPath, 'sha1')) !== expectedClientSha1)) {
     const clientUrl = vJson?.downloads?.client?.url;
     if (!clientUrl) throw new Error(`Tệp cấu hình ${targetMc}.json thiếu đường dẫn client.jar.`);
     callbacks.onStatus?.(`🦀 Đang tải tệp nền Minecraft ${targetMc} (client.jar)...`);
@@ -16672,7 +16800,7 @@ async function ensureHorizonEnginePrepared({ rootDir, callbacks = {}, autoUpgrad
   fs.mkdirSync(serverJarsDir, { recursive: true });
   const serverJarPath = path.join(serverJarsDir, `${targetMc}.jar`);
   const expectedServerSha1 = serverSha1 || String(vJson?.downloads?.server?.sha1 || '').toLowerCase();
-  if (!fs.existsSync(serverJarPath) || (expectedServerSha1 && sha1FileSync(serverJarPath) !== expectedServerSha1)) {
+  if (!fs.existsSync(serverJarPath) || (expectedServerSha1 && (await hashFileAsync(serverJarPath, 'sha1')) !== expectedServerSha1)) {
     const serverUrl = vJson?.downloads?.server?.url;
     if (!serverUrl) throw new Error(`Tệp cấu hình ${targetMc}.json thiếu đường dẫn server.jar.`);
     callbacks.onStatus?.(`🦀 Đang tải hạt nhân dữ liệu Minecraft ${targetMc} (server.jar)...`);
@@ -16748,7 +16876,7 @@ async function ensureHorizonEnginePrepared({ rootDir, callbacks = {}, autoUpgrad
         let doneObj = 0;
         const totalObj = missingObjects.length;
         const objQueue = [...missingObjects];
-        const objWorkers = Array.from({ length: Math.min(24, totalObj) }, async () => {
+        const objWorkers = Array.from({ length: Math.min(12, totalObj) }, async () => {
           while (objQueue.length > 0) {
             const item = objQueue.shift();
             if (!item) break;
@@ -16925,17 +17053,19 @@ async function launchHorizonRustClient({
   if (_retryDx12 || loaderVersion === 'horizon-dx12') desiredGfx = 'dx12';
   else if (loaderVersion === 'horizon-vulkan') desiredGfx = 'vulkan';
 
-  const upsertColonKeyValueFile = (filePath, desiredPairs) => {
+  const upsertColonKeyValueFile = (filePath, desiredPairs, { onlyIfMissingKeys = null } = {}) => {
     try {
       const raw = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : '';
       const lines = raw ? raw.split(/\r?\n/) : [];
       const seen = new Set();
+      const onlySet = onlyIfMissingKeys ? new Set(onlyIfMissingKeys) : null;
       const updated = lines.map((line) => {
         const idx = line.indexOf(':');
         if (idx <= 0) return line;
         const key = line.slice(0, idx).trim();
         if (Object.prototype.hasOwnProperty.call(desiredPairs, key)) {
           seen.add(key);
+          if (onlySet && onlySet.has(key)) return line;
           return `${key}:${desiredPairs[key]}`;
         }
         return line;
@@ -16950,7 +17080,7 @@ async function launchHorizonRustClient({
     } catch (_) {}
   };
 
-  // Auto-tune horizon-graphics.txt for maximum FPS, async worker culling, unlocked hybrid workers & full block-entity mesh caching
+  // Auto-tune horizon-graphics.txt for smooth pacing, async worker culling & hybrid workers (preserving in-game user tweaks)
   let pickedShader = '';
   if (gameDirectory !== rootDir) {
     try {
@@ -16964,6 +17094,7 @@ async function launchHorizonRustClient({
     } catch (_) {}
   }
   const optWorkers = String(computeOptimalHorizonWorkers(config.cpuCores));
+  const potatoMode = Boolean(config.potatoGraphicsPreset);
   const gfxDesired = {
     preset: 'custom',
     farDetail: 'reduced',
@@ -16980,20 +17111,22 @@ async function launchHorizonRustClient({
     blockEntityCacheBanners: 'true',
     blockEntityCacheCopperGolemStatues: 'true',
     ditherCutoutMips: 'false',
-    presentMode: 'mailbox',
+    presentMode: potatoMode ? 'fifo' : 'mailbox',
     framePacing: 'efficient',
     shadowCache: 'true',
     graphicsApi: desiredGfx,
     batchTranslucent: 'true',
     gpuCulling: 'true',
-    batteryMode: 'false',
+    batteryMode: potatoMode ? 'true' : 'false',
     workers: optWorkers,
     ...(pickedShader ? { pickedShaderPack: pickedShader } : {})
   };
+  const gfxPreserveKeys = ['presentMode', 'framePacing', 'farDetail', 'batteryMode', 'workers'];
+  if (desiredGfx === 'auto') gfxPreserveKeys.push('graphicsApi');
   const gfxPath = path.join(gameDirectory, 'horizon-graphics.txt');
-  upsertColonKeyValueFile(gfxPath, gfxDesired);
+  upsertColonKeyValueFile(gfxPath, gfxDesired, { onlyIfMissingKeys: gfxPreserveKeys });
   if (gameDirectory !== rootDir) {
-    upsertColonKeyValueFile(path.join(rootDir, 'horizon-graphics.txt'), gfxDesired);
+    upsertColonKeyValueFile(path.join(rootDir, 'horizon-graphics.txt'), gfxDesired, { onlyIfMissingKeys: gfxPreserveKeys });
   }
 
   // Auto-tune horizon-extras.txt (built-in Zoom, MouseTweaks, Inventory Sort, Hide Block Break Particles)
@@ -17011,11 +17144,14 @@ async function launchHorizonRustClient({
     cosmeticsHideFx: 'true'
   });
 
-  // Auto-tune options.txt so Alt-Tab never triggers world-save freeze (pauseOnLostFocus:false) & VSync is unlocked
+  // Auto-tune initial options.txt defaults without overwriting user in-game VSync/FPS preferences
+  const smartRustMaxFps = potatoMode
+    ? '60'
+    : String(Math.min(165, Math.max(60, (Number(config.displayHz) || 60) * 2)));
   const mcOptsPath = path.join(gameDirectory, 'options.txt');
   upsertColonKeyValueFile(mcOptsPath, {
-    enableVsync: 'false',
-    maxFps: '260',
+    enableVsync: potatoMode ? 'true' : 'false',
+    maxFps: smartRustMaxFps,
     inactivityFpsLimit: '"minimized"',
     pauseOnLostFocus: 'false',
     syncChunkWrites: 'false',
@@ -17026,6 +17162,8 @@ async function launchHorizonRustClient({
     chunkSectionFadeInTime: '0.0',
     skipMultiplayerWarning: 'true',
     tutorialStep: 'none'
+  }, {
+    onlyIfMissingKeys: ['enableVsync', 'maxFps', 'biomeBlendRadius', 'entityShadows', 'inactivityFpsLimit']
   });
 
   // 3. Build CLI arguments for horizon-client
@@ -17436,6 +17574,8 @@ module.exports = {
   getWorldgenBoostStatus,
   installWorldgenBoostPack,
   extractZipSafely,
+  hashFileAsync,
+  extractArchiveOffThread,
   isGenuineHorizonPortResult,
   pickBestHorizonModrinthVersion,
   isPackMcmetaNative263,

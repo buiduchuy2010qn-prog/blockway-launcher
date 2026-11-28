@@ -69,7 +69,7 @@ html[data-theme="cherry"] {
   --hzl-plate-strong: rgba(64, 58, 98, 0.50);
   --hzl-plate-inner: rgba(255, 255, 255, 0.055);
   --hzl-plate-pop: rgba(22, 19, 40, 0.72);
-  --hzl-blur: blur(26px) saturate(165%);
+  --hzl-blur: blur(12px) saturate(135%);
 
   --hzl-ink-1: rgba(255, 255, 255, 0.96);
   --hzl-ink-2: rgba(255, 255, 255, 0.72);
@@ -196,7 +196,7 @@ html[data-theme="sakura"] {
   --hzl-plate-strong: rgba(255, 246, 251, 0.82);
   --hzl-plate-inner: rgba(255, 255, 255, 0.60);
   --hzl-plate-pop: rgba(255, 250, 253, 0.84);
-  --hzl-blur: blur(26px) saturate(160%);
+  --hzl-blur: blur(12px) saturate(135%);
 
   --hzl-ink-1: #2a1224;
   --hzl-ink-2: rgba(58, 24, 48, 0.78);
@@ -248,7 +248,7 @@ html[data-theme="prism"] {
   --hzl-plate-strong: rgba(255, 255, 255, 0.84);
   --hzl-plate-inner: rgba(255, 255, 255, 0.60);
   --hzl-plate-pop: rgba(248, 252, 255, 0.84);
-  --hzl-blur: blur(26px) saturate(160%);
+  --hzl-blur: blur(12px) saturate(135%);
 
   --hzl-ink-1: #0f172a;
   --hzl-ink-2: rgba(15, 23, 42, 0.76);
@@ -2810,4 +2810,24 @@ html:root:root[data-theme="prism"] body .hmi-install-btn {
   font-size: 12px !important;
   line-height: 1.25 !important;
   white-space: nowrap !important;
+}
+
+/* ---------- 13. v42.8.0 PRO: ZERO-LAG GPU COMPOSITOR & GAMEPLAY HIBERNATION ---------- */
+:root:root body .app-shell .bento-card .bento-card,
+:root:root body .app-shell .bento-card .pro-input,
+:root:root body .app-shell .bento-card .pro-select {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html.is-gameplay-hibernated *,
+html.is-gameplay-hibernated *::before,
+html.is-gameplay-hibernated *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  animation-play-state: paused !important;
+  transition: none !important;
+}
+html.is-gameplay-hibernated #hzlSceneCanvas,
+html.is-gameplay-hibernated #skinViewerCanvas {
+  visibility: hidden !important;
 }

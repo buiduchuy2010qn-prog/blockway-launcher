@@ -148,8 +148,6 @@ app.commandLine.appendSwitch('js-flags', '--expose-gc');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-zero-copy');
 app.commandLine.appendSwitch('enable-features', 'CanvasOopRasterization');
-app.commandLine.appendSwitch('disable-renderer-backgrounding');
-app.commandLine.appendSwitch('disable-background-timer-throttling');
 try { app.setName('BlockWay Launcher'); } catch (_) {}
 if (process.platform === 'win32') {
   try { app.setAppUserModelId('BlockWay.Launcher'); } catch (_) {}
@@ -658,7 +656,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      backgroundThrottling: false
+      backgroundThrottling: true
     }
   });
 
@@ -712,9 +710,6 @@ function createWindow() {
   mainWindow.webContents.on('dom-ready', applyUiAutoZoom);
 
   mainWindow.loadFile(path.join(__dirname, 'ui', 'index.html'));
-  setImmediate(() => {
-    try { ensureBackendModulesLoaded(); } catch (_) {}
-  });
   let shownOnce = false;
   const revealWindow = () => {
     if (shownOnce || !mainWindow || mainWindow.isDestroyed()) return;
@@ -736,12 +731,19 @@ if (gotSingleInstanceLock) {
       session.defaultSession.setPermissionRequestHandler((_wc, _perm, callback) => callback(false));
     } catch (_) {}
     createWindow();
-    try {
-      ensureBackendModulesLoaded();
-      loadCurseForgeKeyFromDisk();
-    } catch (_) {}
-    if (findMissingCriticalOtaAssets(path.resolve(__dirname, '..')).length > 0) {
-      autoRepairMissingOtaAssets().catch(() => {});
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+      mainWindow.webContents.once('did-finish-load', () => {
+        const bootWarmTimer = setTimeout(() => {
+          try {
+            ensureBackendModulesLoaded();
+            loadCurseForgeKeyFromDisk();
+            if (findMissingCriticalOtaAssets(path.resolve(__dirname, '..')).length > 0) {
+              autoRepairMissingOtaAssets().catch(() => {});
+            }
+          } catch (_) {}
+        }, 450);
+        bootWarmTimer.unref?.();
+      });
     }
     if (discordRpcEnabled) {
       setTimeout(() => setDiscordLobbyPresence(), 1200);
@@ -769,7 +771,7 @@ if (gotSingleInstanceLock) {
           }
         }
       } catch (_) {}
-    }, 4500);
+    }, 25000);
     bgRustTimer.unref?.();
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -930,31 +932,43 @@ function sampleCpuLoadPct() {
   }
 }
 
+let _staticSysCache = { ts: 0, data: null };
+const STATIC_SYS_CACHE_TTL_MS = 120000;
+
 ipcMain.handle('sys:info', async () => {
   const totalMemGB = Math.round(os.totalmem() / (1024 ** 3));
   const freeMemGB = Math.round((os.freemem() / (1024 ** 3)) * 10) / 10;
-  const cpus = os.cpus();
-  const defaultGameDir = getDefaultGameDir();
-  let diskUsedGB = null;
-  let diskTotalGB = null;
-  try {
-    if (typeof fs.statfsSync === 'function') {
-      const st = fs.statfsSync(defaultGameDir && fs.existsSync(defaultGameDir) ? defaultGameDir : os.homedir());
-      diskTotalGB = Math.round((st.blocks * st.bsize) / (1024 ** 3));
-      const diskFreeGB = Math.round((st.bfree * st.bsize) / (1024 ** 3));
-      diskUsedGB = Math.max(1, diskTotalGB - diskFreeGB);
-    }
-  } catch (_) {}
+  const now = Date.now();
+  if (!_staticSysCache.data || (now - _staticSysCache.ts) > STATIC_SYS_CACHE_TTL_MS) {
+    const cpus = os.cpus();
+    const defaultGameDir = getDefaultGameDir();
+    let diskUsedGB = null;
+    let diskTotalGB = null;
+    try {
+      if (typeof fs.statfsSync === 'function') {
+        const st = fs.statfsSync(defaultGameDir && fs.existsSync(defaultGameDir) ? defaultGameDir : os.homedir());
+        diskTotalGB = Math.round((st.blocks * st.bsize) / (1024 ** 3));
+        const diskFreeGB = Math.round((st.bfree * st.bsize) / (1024 ** 3));
+        diskUsedGB = Math.max(1, diskTotalGB - diskFreeGB);
+      }
+    } catch (_) {}
+    _staticSysCache = {
+      ts: now,
+      data: {
+        cpuModel: cpus[0]?.model || 'Multi-Core Processor',
+        cpuCores: cpus.length,
+        diskUsedGB,
+        diskTotalGB,
+        defaultGameDir,
+        detectedJava: detectJavaPath()
+      }
+    };
+  }
   return {
     totalMemGB,
     freeMemGB,
-    cpuModel: cpus[0]?.model || 'Multi-Core Processor',
-    cpuCores: cpus.length,
+    ..._staticSysCache.data,
     cpuLoadPct: sampleCpuLoadPct(),
-    diskUsedGB,
-    diskTotalGB,
-    defaultGameDir,
-    detectedJava: detectJavaPath(),
     platform: process.platform
   };
 });
@@ -1529,7 +1543,7 @@ function downloadWithProgress(url, destPath, onPct, redirects = 3) {
     };
     const req = https.get(
       url,
-      { headers: { 'User-Agent': 'BlockWay-Updater/42.7.0' }, timeout: 15000 },
+      { headers: { 'User-Agent': 'BlockWay-Updater/42.8.0' }, timeout: 15000 },
       (res) => {
         activeRes = res;
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {

@@ -347,7 +347,7 @@ function init3DSkinViewer() {
     width: 265,
     height: 330,
     skin: initialSkin,
-    pixelRatio: 1,
+    pixelRatio: Math.min(window.devicePixelRatio || 1, 1.5),
     preserveDrawingBuffer: true
   });
   // Crisp 3D directional lighting so cube faces have clear depth shading and bright whites
@@ -408,6 +408,13 @@ function init3DSkinViewer() {
     ro.observe(stageWrap);
   }
   resizeAndFrame3DSkinViewer(true);
+  setTimeout(() => {
+    const stageEl = document.getElementById('webglStageWrap');
+    if (skinViewer && !skinViewer.autoRotate && !stageEl?.matches(':hover')) {
+      skinViewer.render();
+      skinViewer.renderPaused = true;
+    }
+  }, 1200);
 }
 
 async function loadCharacterSkin(username) {
@@ -1602,7 +1609,7 @@ async function checkAndPromptLauncherUpdate(manualClick = false) {
       }
       if (topUpdVer) {
         topUpdVer.textContent = '⚠ Lỗi mạng';
-        setTimeout(() => (topUpdVer.textContent = `v${res?.currentVersion || '42.7.0'}`), 2000);
+        setTimeout(() => (topUpdVer.textContent = `v${res?.currentVersion || '42.8.0'}`), 2000);
       }
     }
     return;
@@ -2541,6 +2548,11 @@ window.addEventListener('DOMContentLoaded', async () => {
       skinViewer.renderPaused = true;
     }
   });
+  window.addEventListener('focus', () => {
+    if (state.launchPhase !== 'playing') {
+      document.documentElement.classList.remove('is-gameplay-hibernated');
+    }
+  });
   document.addEventListener('visibilitychange', () => {
     if (skinViewer && document.hidden) {
       skinViewer.renderPaused = true;
@@ -2645,7 +2657,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         updateSystemTelemetryUI(info);
       }
     } catch (_) {}
-  }, 3500);
+  }, 10000);
   const btnRot = document.getElementById('btnToggleRotate');
   if (btnRot) {
     btnRot.onclick = () => {
@@ -3935,14 +3947,17 @@ window.addEventListener('DOMContentLoaded', async () => {
     appendLog(line);
     if (state.launchPhase === 'starting' && (line.includes('LWJGL') || line.includes('OpenAL initialized') || line.includes('Sound engine started') || line.includes('Created: ') || line.includes('Setting user:'))) {
       if (skinViewer) skinViewer.renderPaused = true;
+      document.documentElement.classList.add('is-gameplay-hibernated');
       setLaunchUiState('playing', '🟢 Đang chơi Minecraft — Ngủ đông 0% GPU');
     }
   });
   window.aetherAPI.onGameReady(() => {
     if (skinViewer) skinViewer.renderPaused = true;
+    document.documentElement.classList.add('is-gameplay-hibernated');
     setLaunchUiState('playing', '🟢 Đang chơi Minecraft — Ngủ đông 0% GPU');
   });
   window.aetherAPI.onClose(async (code) => {
+    document.documentElement.classList.remove('is-gameplay-hibernated');
     if (skinViewer) skinViewer.renderPaused = false;
     state.activeLaunchContext = null;
     await refreshInstalledVersions();
