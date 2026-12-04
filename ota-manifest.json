@@ -1,11 +1,11 @@
 {
   "version": "42.8.0",
-  "generatedAt": "2026-11-28T13:29:59.623Z",
+  "generatedAt": "2026-12-04T05:26:46.621Z",
   "algorithm": "sha256",
   "files": {
     "package.json": {
-      "sha256": "5f24d9212246959c44db9d9f31ed4606f9a2a9fb1291490c4e31c7e6b05ddfa1",
-      "size": 2533
+      "sha256": "4f068661f030e0e04ba15a839b3730bb865351fb6ef02c7fec7907f4b2f3f7fc",
+      "size": 2575
     },
     "src/aether-cloud-auth.js": {
       "sha256": "52017e2eace13720f3a038dbc216d8df4ff700bac3951788a90793726cc99fd4",

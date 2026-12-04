@@ -44,6 +44,9 @@
     "electron": "^45.4.1",
     "electron-builder": "^26.18.0"
   },
+  "overrides": {
+    "tar": "^8.1.2"
+  },
   "build": {
     "appId": "com.blockway.launcher",
     "productName": "BlockWay Launcher",
