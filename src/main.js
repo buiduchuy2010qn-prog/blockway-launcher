@@ -42,7 +42,7 @@ let
   checkLocalAddonsUpdates, updateLocalAddons, rollbackLocalAddon,
   searchWorldAndDatapackStore, installStoreWorldOrDatapack, listWorldDatapacks, deleteWorldDatapack,
   installCoopComboPack, computeSmartRamAndJvmAdvice,
-  searchOnlineSkins, applyOnlineSkinToWardrobe, installFriendSkinSyncPack,
+  searchOnlineSkins, applyOnlineSkinToWardrobe, installFriendSkinSyncPack, resolveOnlineSkinByUsername,
   getPvpClientModeState, togglePvpClientMode,
   inspectLocalWorldDetails, rescuePatchLocalWorld, getCuratedSeedsVault, createStandaloneQuickWorld,
   getReplayStudioStatus, installReplayStudioPack,
@@ -107,7 +107,7 @@ function ensureBackendModulesLoaded() {
     checkLocalAddonsUpdates, updateLocalAddons, rollbackLocalAddon,
     searchWorldAndDatapackStore, installStoreWorldOrDatapack, listWorldDatapacks, deleteWorldDatapack,
     installCoopComboPack, computeSmartRamAndJvmAdvice,
-    searchOnlineSkins, applyOnlineSkinToWardrobe, installFriendSkinSyncPack,
+    searchOnlineSkins, applyOnlineSkinToWardrobe, installFriendSkinSyncPack, resolveOnlineSkinByUsername,
     getPvpClientModeState, togglePvpClientMode,
     inspectLocalWorldDetails, rescuePatchLocalWorld, getCuratedSeedsVault, createStandaloneQuickWorld,
     getReplayStudioStatus, installReplayStudioPack,
@@ -1069,22 +1069,18 @@ ipcMain.handle('sys:open-external', async (_e, url) => {
 });
 
 ipcMain.handle('skin:fetch-base64', async (_e, username) => {
-  const clean = (username || 'Steve').replace(/[^a-zA-Z0-9_]/g, '') || 'Steve';
-  const urls = [
-    `https://mc-heads.net/skin/${encodeURIComponent(clean)}`,
-    `https://minotar.net/skin/${encodeURIComponent(clean)}`
-  ];
-  for (const url of urls) {
-    try {
-      const buf = await fetchBinaryBuffer(url);
-      if (buf && buf.length > 100 && buf[0] === 0x89 && buf[1] === 0x50) {
-        return {
-          ok: true,
-          dataUrl: `data:image/png;base64,${buf.toString('base64')}`
-        };
-      }
-    } catch (_) {}
-  }
+  try {
+    ensureBackendModulesLoaded();
+    const res = await resolveOnlineSkinByUsername(username);
+    if (res?.ok && res.dataUrl) {
+      return {
+        ok: true,
+        dataUrl: res.dataUrl,
+        model: res.model || 'default',
+        source: res.source || ''
+      };
+    }
+  } catch (_) {}
   return { ok: false };
 });
 

@@ -1,4 +1,4 @@
-# ⚡ BlockWay Launcher v42.9.1 PRO — Pure Horizon Glass Unified Edition (`blockway-launcher`)
+# ⚡ BlockWay Launcher v42.9.2 PRO — Pure Horizon Glass Unified Edition (`blockway-launcher`)
 
 <p align="center">
   <img src="src/ui/app-banner.png" alt="BlockWay Launcher — Every World, One Place" width="100%" style="border-radius:14px;" />
@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://buiduchuy2010qn-prog.github.io/blockway-launcher/"><img src="https://img.shields.io/badge/Official_Website-BlockWay_Launcher-0284c7?style=for-the-badge" alt="Website" /></a>
-  <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher/releases/latest"><img src="https://img.shields.io/badge/Release-v42.9.1_PRO-6b4bff?style=for-the-badge" alt="Latest Release" /></a>
+  <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher/releases/latest"><img src="https://img.shields.io/badge/Release-v42.9.2_PRO-6b4bff?style=for-the-badge" alt="Latest Release" /></a>
   <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher"><img src="https://img.shields.io/badge/Minecraft_1.7.10_to_26.3-8_Core_Loaders_+_Horizon_Rust-f97316?style=for-the-badge" alt="8 Core Loaders" /></a>
 </p>
 
@@ -15,6 +15,13 @@
 🌐 **Trang chủ chính thức:** **[https://buiduchuy2010qn-prog.github.io/blockway-launcher/](https://buiduchuy2010qn-prog.github.io/blockway-launcher/)**
 
 ---
+
+## ✨ Điểm mới trong `v42.9.2 PRO` (Multi-Provider Skin Sync & Zero-Clone Multiplayer)
+
+- **👕 Sửa triệt để lỗi nhân bản Skin & Hỗ trợ nguồn Skin TLauncher (`v42.9.2 PRO`):**
+  - **Nhận diện Skin đa nguồn thật theo tên nhân vật (`resolveOnlineSkinByUsername`):** Tra cứu tuần tự **Mojang → TLauncher → Ely.by → LittleSkin** (tự đồng bộ đúng kiểu tay `slim` / `default` cho mô hình 3D, không còn nhận ảnh giả placeholder khi gõ tên tài khoản không có trên Mojang).
+  - **Chấm dứt lỗi bạn bè biến thành bản sao giống hệt nhau:** Ngừng tạo/kích hoạt `AetherSkinSync.zip` trên mọi Mod Loader (`Fabric`, `Forge`, `NeoForge`, `Quilt`, `Horizon Rust`) và mọi kết nối Multiplayer; tự gỡ `file/AetherSkinSync.zip` khỏi `options.txt` trước khi vào game.
+  - **Tự trang bị `CustomSkinLoader` & Bổ sung nguồn `TLauncher`:** Khi mở lõi Mod ở chế độ đồng bộ Skin, tự kiểm tra/cài `CustomSkinLoader` từ Modrinth và tự động bổ sung máy chủ skin **TLauncher** (`auth.tlauncher.org`) vào `CustomSkinLoader.json` kể cả với cấu hình cũ.
 
 ## ✨ Điểm mới trong `v42.9.1 PRO` (Smart Crash Doctor 2.0 & Clean Modal Footer)
 

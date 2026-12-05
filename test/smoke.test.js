@@ -1487,3 +1487,154 @@ test('21. v42.9.1 PRO Smart Crash Doctor 2.0: Entrypoint/API Mismatch Detection,
   assert.ok(storeFeaturesSrc.includes('hasTargetedFix'), 'openCrashDoctorModal must gate auto-heal CTA on hasTargetedFix');
   assert.ok(glassCss.includes('#crashDoctorModal .crash-modal-foot'), 'horizon-glass.css must style single-row crash modal footer');
 });
+
+test('22. v42.9.2 PRO Multi-Provider Skin Sync (TLauncher), Zero-Clone Multiplayer & Auto-CustomSkinLoader', async () => {
+  const engine = require('../src/launcher-engine');
+  const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'main.js'), 'utf8');
+  const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'launcher-engine.js'), 'utf8');
+  const rendererSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'renderer.js'), 'utf8');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-v4292-skin-'));
+  try {
+    // 22a. Fresh configureCrackSkinSupport includes LocalSkin, Mojang, TLauncher, ElyBy, LittleSkin
+    const freshDir = path.join(tmpRoot, 'fresh');
+    fs.mkdirSync(freshDir, { recursive: true });
+    engine.configureCrackSkinSupport(freshDir);
+    const freshCfg = JSON.parse(fs.readFileSync(path.join(freshDir, 'CustomSkinLoader', 'CustomSkinLoader.json'), 'utf8'));
+    assert.equal(freshCfg.enable, true);
+    assert.deepEqual(
+      freshCfg.loadlist.map((e) => e.name),
+      ['LocalSkin', 'Mojang', 'TLauncher', 'ElyBy', 'LittleSkin'],
+      'Fresh CustomSkinLoader.json must include TLauncher between Mojang and ElyBy'
+    );
+    const freshTl = freshCfg.loadlist.find((e) => e.name === 'TLauncher');
+    assert.equal(freshTl.type, 'ElyByAPI');
+    assert.equal(freshTl.root, 'https://auth.tlauncher.org/skin/profile/texture/login/');
+
+    // 22b. Legacy 4-entry CustomSkinLoader.json migration injects TLauncher right after Mojang & keeps custom user entry
+    const legacyDir = path.join(tmpRoot, 'legacy');
+    const legacyCslDir = path.join(legacyDir, 'CustomSkinLoader');
+    fs.mkdirSync(legacyCslDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(legacyCslDir, 'CustomSkinLoader.json'),
+      JSON.stringify({
+        version: '15.1',
+        enable: true,
+        loadlist: [
+          { name: 'LocalSkin', type: 'Legacy', root: 'LocalSkin/' },
+          { name: 'Mojang', type: 'MojangAPI' },
+          { name: 'ElyBy', type: 'ElyByAPI', root: 'http://skinsystem.ely.by/textures/' },
+          { name: 'LittleSkin', type: 'CustomSkinAPI', root: 'https://littleskin.cn/csl/' },
+          { name: 'MyCustomSkinSite', type: 'CustomSkinAPI', root: 'https://skins.example.com/csl/' }
+        ]
+      }, null, 2),
+      'utf8'
+    );
+    engine.configureCrackSkinSupport(legacyDir);
+    const migratedCfg = JSON.parse(fs.readFileSync(path.join(legacyCslDir, 'CustomSkinLoader.json'), 'utf8'));
+    assert.deepEqual(
+      migratedCfg.loadlist.map((e) => e.name),
+      ['LocalSkin', 'Mojang', 'TLauncher', 'ElyBy', 'LittleSkin', 'MyCustomSkinSite'],
+      'Existing CustomSkinLoader.json must inject TLauncher right after Mojang while preserving custom user entries'
+    );
+
+    // 22c. syncActive3DSkinIntoGame never enables or writes AetherSkinSync.zip on Fabric (even with empty mods/) or Multiplayer
+    const dummyPng = Buffer.alloc(128, 0);
+    dummyPng[0] = 0x89; dummyPng[1] = 0x50; dummyPng[2] = 0x4e; dummyPng[3] = 0x47;
+    dummyPng[4] = 0x0d; dummyPng[5] = 0x0a; dummyPng[6] = 0x1a; dummyPng[7] = 0x0a;
+    const dummySkinUrl = `data:image/png;base64,${dummyPng.toString('base64')}`;
+
+    const fabricDir = path.join(tmpRoot, 'fabric-empty-mods');
+    fs.mkdirSync(path.join(fabricDir, 'mods'), { recursive: true });
+    fs.writeFileSync(
+      path.join(fabricDir, 'options.txt'),
+      'lang:vi_vn\nresourcePacks:["vanilla","file/AetherSkinSync.zip"]\nincompatibleResourcePacks:["file/AetherSkinSync.zip"]\n',
+      'utf8'
+    );
+    engine.syncActive3DSkinIntoGame(fabricDir, 'hi0bel', dummySkinUrl, '1.21.11', 'fabric', { isMultiplayer: false });
+    assert.equal(
+      fs.existsSync(path.join(fabricDir, 'resourcepacks', 'AetherSkinSync.zip')),
+      false,
+      'Modded loader (Fabric) must never create AetherSkinSync.zip even when mods/ lacks CustomSkinLoader'
+    );
+    const fabricOpts = fs.readFileSync(path.join(fabricDir, 'options.txt'), 'utf8');
+    assert.equal(fabricOpts.includes('AetherSkinSync.zip'), false, 'Fabric launch must detach file/AetherSkinSync.zip from options.txt');
+
+    const vanillaMpDir = path.join(tmpRoot, 'vanilla-mp');
+    fs.mkdirSync(vanillaMpDir, { recursive: true });
+    fs.writeFileSync(path.join(vanillaMpDir, 'options.txt'), 'resourcePacks:["vanilla","file/AetherSkinSync.zip"]\n', 'utf8');
+    engine.syncActive3DSkinIntoGame(vanillaMpDir, 'hi0bel', dummySkinUrl, '1.21.11', 'vanilla', { isMultiplayer: true });
+    assert.equal(
+      fs.existsSync(path.join(vanillaMpDir, 'resourcepacks', 'AetherSkinSync.zip')),
+      false,
+      'Vanilla Multiplayer launch must never create AetherSkinSync.zip'
+    );
+    assert.equal(
+      fs.readFileSync(path.join(vanillaMpDir, 'options.txt'), 'utf8').includes('AetherSkinSync.zip'),
+      false,
+      'Vanilla Multiplayer launch must detach file/AetherSkinSync.zip from options.txt'
+    );
+
+    const vanillaSpDir = path.join(tmpRoot, 'vanilla-sp');
+    fs.mkdirSync(vanillaSpDir, { recursive: true });
+    fs.writeFileSync(path.join(vanillaSpDir, 'options.txt'), 'resourcePacks:["vanilla"]\n', 'utf8');
+    engine.syncActive3DSkinIntoGame(vanillaSpDir, 'hi0bel', dummySkinUrl, '1.21.11', 'vanilla', { isMultiplayer: false });
+    assert.equal(
+      fs.existsSync(path.join(vanillaSpDir, 'resourcepacks', 'AetherSkinSync.zip')),
+      true,
+      'Pure Vanilla singleplayer must keep writing AetherSkinSync.zip'
+    );
+    assert.ok(
+      fs.readFileSync(path.join(vanillaSpDir, 'options.txt'), 'utf8').includes('file/AetherSkinSync.zip'),
+      'Pure Vanilla singleplayer must enable file/AetherSkinSync.zip in options.txt'
+    );
+
+    // 22d. ensureCustomSkinLoaderMod fast-paths when CSL/skin mod is present and respects .disabled
+    const cslPresentDir = path.join(tmpRoot, 'csl-present');
+    fs.mkdirSync(path.join(cslPresentDir, 'mods'), { recursive: true });
+    fs.writeFileSync(path.join(cslPresentDir, 'mods', 'CustomSkinLoader_Universal-15.1.jar'), 'jar');
+    const presRes1 = await engine.ensureCustomSkinLoaderMod(cslPresentDir, '1.21.11', 'fabric');
+    assert.deepEqual(presRes1, { ok: true, status: 'present' });
+
+    const tlPresentDir = path.join(tmpRoot, 'tl-present');
+    fs.mkdirSync(path.join(tlPresentDir, 'mods'), { recursive: true });
+    fs.writeFileSync(path.join(tlPresentDir, 'mods', 'tl_skin_cape_fabric_1.21.11.jar'), 'jar');
+    const presRes2 = await engine.ensureCustomSkinLoaderMod(tlPresentDir, '1.21.11', 'fabric');
+    assert.deepEqual(presRes2, { ok: true, status: 'present' });
+
+    const cslDisabledDir = path.join(tmpRoot, 'csl-disabled');
+    fs.mkdirSync(path.join(cslDisabledDir, 'mods'), { recursive: true });
+    fs.writeFileSync(path.join(cslDisabledDir, 'mods', 'CustomSkinLoader_Universal-15.1.jar.disabled'), 'jar');
+    const disRes = await engine.ensureCustomSkinLoaderMod(cslDisabledDir, '1.21.11', 'fabric');
+    assert.deepEqual(disRes, { ok: false, status: 'user-disabled' });
+
+    // 22e. Offline hermetic check of resolveOnlineSkinByUsername provider chain + PNG validation
+    const mockResolved = await engine.resolveOnlineSkinByUsername('NaSkibidi', {
+      providers: [
+        async () => null,
+        async () => ({ ok: true, buffer: dummyPng, model: 'slim', source: 'tlauncher', url: 'https://auth.tlauncher.org/skin/fileservice/skins/skin_naskibidi.png' })
+      ]
+    });
+    assert.equal(mockResolved.ok, true);
+    assert.equal(mockResolved.source, 'tlauncher');
+    assert.equal(mockResolved.model, 'slim');
+    assert.ok(mockResolved.dataUrl.startsWith('data:image/png;base64,'));
+
+    const mockMissing = await engine.resolveOnlineSkinByUsername('Nobody123', {
+      providers: [async () => null, async () => ({ ok: true, buffer: Buffer.from('not-png'), model: 'default', source: 'bad' })]
+    });
+    assert.deepEqual(mockMissing, { ok: false, source: 'none' });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  // 22f. Static wiring across main.js, renderer.js, and launcher-engine.js
+  const fetchSkinBlock = mainSrc.slice(mainSrc.indexOf("ipcMain.handle('skin:fetch-base64'"), mainSrc.indexOf("ipcMain.handle('skin:upload-local'"));
+  assert.ok(fetchSkinBlock.includes('resolveOnlineSkinByUsername'), 'skin:fetch-base64 IPC must use resolveOnlineSkinByUsername');
+  assert.equal(fetchSkinBlock.includes('mc-heads.net'), false, 'skin:fetch-base64 IPC must not blindly fall back to mc-heads.net placeholders');
+
+  const loadSkinBlock = rendererSrc.slice(rendererSrc.indexOf('async function loadCharacterSkin('), rendererSrc.indexOf('function preserveOutgoingSkinInCloset('));
+  assert.ok(loadSkinBlock.includes('res.model'), 'loadCharacterSkin in renderer.js must sync res.model (slim/default)');
+
+  assert.ok(engineSrc.includes('await ensureCustomSkinLoaderMod(gameDirectory, mcVersion, effectiveLoaderType'), 'launchGame must auto-ensure CustomSkinLoader on modded loaders');
+});

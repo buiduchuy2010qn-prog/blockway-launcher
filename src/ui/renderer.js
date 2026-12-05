@@ -423,6 +423,10 @@ async function loadCharacterSkin(username) {
   syncSkinPresetButtons(clean);
   update3DNameTag(state.authMode === 'microsoft' && state.msProfile?.name ? state.msProfile.name : state.username);
   const res = await window.aetherAPI.fetchSkinBase64(clean);
+  if (res?.ok && res.dataUrl && (res.model === 'slim' || res.model === 'default')) {
+    state.skinModel = res.model;
+    document.querySelectorAll('.wt-model-btn').forEach((b) => b.classList.toggle('active', b.dataset.model === state.skinModel));
+  }
   const rawSkinUrl = res?.ok && res.dataUrl ? res.dataUrl : createFallbackSteveSkinDataUrl();
   const normalized64Url = typeof convertSkinTo64x64DataUrl === 'function'
     ? await convertSkinTo64x64DataUrl(rawSkinUrl)
@@ -1616,7 +1620,7 @@ async function checkAndPromptLauncherUpdate(manualClick = false) {
       }
       if (topUpdVer) {
         topUpdVer.textContent = '⚠ Lỗi mạng';
-        setTimeout(() => (topUpdVer.textContent = `v${res?.currentVersion || '42.9.1'}`), 2000);
+        setTimeout(() => (topUpdVer.textContent = `v${res?.currentVersion || '42.9.2'}`), 2000);
       }
     }
     return;

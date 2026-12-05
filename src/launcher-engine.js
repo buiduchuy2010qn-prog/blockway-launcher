@@ -106,7 +106,7 @@ const httpsKeepAliveAgent = new https.Agent({ keepAlive: true, maxSockets: 8, ke
 function fetchJson(url, redirectsLeft = 6) {
   return new Promise((resolve, reject) => {
     const req = https
-      .get(url, { agent: httpsKeepAliveAgent, timeout: 25000, headers: { 'User-Agent': 'BlockWay-Launcher/42.9.1 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)' } }, (res) => {
+      .get(url, { agent: httpsKeepAliveAgent, timeout: 25000, headers: { 'User-Agent': 'BlockWay-Launcher/42.9.2 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)' } }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
           if (redirectsLeft <= 0) return reject(new Error(`Quá nhiều chuyển hướng HTTP: ${url}`));
@@ -6362,7 +6362,7 @@ function saveCustomLocalSkinDataUrl(gameDir, username, dataUrl) {
   return writeValidatedCustomLocalSkinBuffer(gameDir, username, buf);
 }
 
-// v40.8: CustomSkinLoader 14.x "Legacy" loader needs explicit skin/cape/elytra paths ("root" is ignored).
+// v40.8: CustomSkinLoader 14.x/15.x "Legacy" loader needs explicit skin/cape/elytra paths ("root" is ignored).
 // Merge into the existing config instead of wiping the player's own load list on every launch.
 const CSL_LOCAL_SKIN_ENTRY = {
   name: 'LocalSkin',
@@ -6373,6 +6373,29 @@ const CSL_LOCAL_SKIN_ENTRY = {
   cape: 'LocalSkin/capes/{USERNAME}.png',
   elytra: 'LocalSkin/elytras/{USERNAME}.png'
 };
+
+const CSL_BUILTIN_ONLINE_PROVIDERS = [
+  { name: 'Mojang', type: 'MojangAPI' },
+  { name: 'TLauncher', type: 'ElyByAPI', root: 'https://auth.tlauncher.org/skin/profile/texture/login/' },
+  { name: 'ElyBy', type: 'ElyByAPI', root: 'http://skinsystem.ely.by/textures/' },
+  { name: 'LittleSkin', type: 'CustomSkinAPI', root: 'https://littleskin.cn/csl/' }
+];
+
+function hasCslLoadlistProvider(list, provider) {
+  const targetName = String(provider?.name || '').toLowerCase();
+  let targetHost = '';
+  try {
+    if (provider?.root) targetHost = new URL(provider.root).hostname.toLowerCase();
+  } catch (_) {}
+  return list.some((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const entryName = String(entry.name || '').toLowerCase();
+    if (targetName && entryName === targetName) return true;
+    if (targetHost && typeof entry.root === 'string' && entry.root.toLowerCase().includes(targetHost)) return true;
+    if (targetName === 'mojang' && entry.type === 'MojangAPI' && !entry.root) return true;
+    return false;
+  });
+}
 
 function configureCrackSkinSupport(gameDir) {
   try {
@@ -6394,14 +6417,25 @@ function configureCrackSkinSupport(gameDir) {
         enable: true,
         loadlist: [
           { ...CSL_LOCAL_SKIN_ENTRY },
-          { name: 'Mojang', type: 'MojangAPI' },
-          { name: 'ElyBy', type: 'ElyByAPI' },
-          { name: 'LittleSkin', type: 'CustomSkinAPI', root: 'https://littleskin.cn/csl/' }
+          ...CSL_BUILTIN_ONLINE_PROVIDERS.map((p) => ({ ...p }))
         ]
       };
     } else {
       cfg.enable = true;
-      const others = cfg.loadlist.filter((e) => !(e && e.name === 'LocalSkin'));
+      const others = cfg.loadlist.filter((e) => !(e && String(e.name || '').toLowerCase() === 'localskin'));
+      const [mojangProvider, tlProvider, ...extraProviders] = CSL_BUILTIN_ONLINE_PROVIDERS;
+      if (!hasCslLoadlistProvider(others, mojangProvider)) {
+        others.unshift({ ...mojangProvider });
+      }
+      if (!hasCslLoadlistProvider(others, tlProvider)) {
+        const mojangIdx = others.findIndex((e) => e && (String(e.name || '').toLowerCase() === 'mojang' || (e.type === 'MojangAPI' && !e.root)));
+        others.splice(mojangIdx >= 0 ? mojangIdx + 1 : 0, 0, { ...tlProvider });
+      }
+      for (const provider of extraProviders) {
+        if (!hasCslLoadlistProvider(others, provider)) {
+          others.push({ ...provider });
+        }
+      }
       cfg.loadlist = [{ ...CSL_LOCAL_SKIN_ENTRY }, ...others];
     }
     const after = JSON.stringify(cfg);
@@ -6616,48 +6650,132 @@ function hasEnabledCustomSkinLoaderMod(rootDir) {
   }
 }
 
-function syncActive3DSkinIntoGame(rootDir, username, skinDataUrl, mcVersion = '1.21.4', loaderType = 'vanilla') {
+async function ensureCustomSkinLoaderMod(targetDir, mcVersion = '1.21.4', loaderType = 'fabric', onStatus) {
+  const effectiveLoader = normalizeModrinthLoader(loaderType, mcVersion);
+  if (!['fabric', 'forge', 'neoforge', 'quilt'].includes(effectiveLoader)) {
+    return { ok: false, status: 'unsupported-loader' };
+  }
+  try {
+    const modsDir = path.join(targetDir, 'mods');
+    fs.mkdirSync(modsDir, { recursive: true });
+    const entries = fs.readdirSync(modsDir);
+    const enabledRx = /(?:customskinloader|tl_skin_cape|offlineskins|fabrictailor|skinrestorer|skinshuffle)/i;
+    if (entries.some((f) => /\.jar$/i.test(f) && enabledRx.test(f))) {
+      return { ok: true, status: 'present' };
+    }
+    if (entries.some((f) => /\.jar\.disabled$/i.test(f) && /customskinloader/i.test(f))) {
+      return { ok: false, status: 'user-disabled' };
+    }
+
+    const markerPath = path.join(modsDir, '.blockway-csl-checked.json');
+    const cacheKey = `${mcVersion}:${effectiveLoader}`;
+    let checkedMap = {};
+    try {
+      if (fs.existsSync(markerPath)) checkedMap = JSON.parse(fs.readFileSync(markerPath, 'utf8')) || {};
+    } catch (_) {
+      checkedMap = {};
+    }
+    if (checkedMap[cacheKey] && (Date.now() - Number(checkedMap[cacheKey])) < 6 * 3600 * 1000) {
+      return { ok: false, status: 'unavailable' };
+    }
+
+    try {
+      onStatus?.(`👕 Đang tự động trang bị CustomSkinLoader (Mojang • TLauncher • Ely.by • LittleSkin) cho MC ${mcVersion}...`);
+      const r = await installModrinthProject({
+        slug: 'customskinloader',
+        projectType: 'mod',
+        mcVersion,
+        loaderType: effectiveLoader,
+        gameDir: targetDir
+      }, onStatus);
+      if (r?.fileName) {
+        configureCrackSkinSupport(targetDir);
+        detachAetherSkinSyncResourcePack(targetDir);
+        if (checkedMap[cacheKey]) {
+          delete checkedMap[cacheKey];
+          try { fs.writeFileSync(markerPath, JSON.stringify(checkedMap, null, 2), 'utf8'); } catch (_) {}
+        }
+        onStatus?.(`👕 Đã tự động trang bị CustomSkinLoader (Skin Mojang • TLauncher • Ely.by • LittleSkin) cho MC ${mcVersion}!`);
+        return { ok: true, status: 'installed', fileName: r.fileName };
+      }
+    } catch (_) {}
+
+    checkedMap[cacheKey] = Date.now();
+    try { fs.writeFileSync(markerPath, JSON.stringify(checkedMap, null, 2), 'utf8'); } catch (_) {}
+    return { ok: false, status: 'unavailable' };
+  } catch (_) {
+    return { ok: false, status: 'unavailable' };
+  }
+}
+
+function detachAetherSkinSyncResourcePack(rootDir) {
+  try {
+    const optsPath = path.join(rootDir, 'options.txt');
+    if (!fs.existsSync(optsPath)) return false;
+    const optsContent = fs.readFileSync(optsPath, 'utf8');
+    if (!optsContent.includes('AetherSkinSync.zip')) return false;
+    const packId = 'file/AetherSkinSync.zip';
+    const stripPackList = (inner) => {
+      let items = [];
+      try {
+        items = JSON.parse(`[${inner}]`);
+      } catch (_) {
+        items = inner.split(',').map((s) => s.trim().replace(/^"|"$/g, '')).filter(Boolean);
+      }
+      return items.filter((item) => item !== packId && item !== 'AetherSkinSync.zip');
+    };
+    let nextContent = optsContent.replace(/^resourcePacks:\[(.*?)\](\r?)$/m, (_full, inner, cr) => {
+      const items = stripPackList(inner);
+      if (!items.includes('vanilla')) items.unshift('vanilla');
+      return `resourcePacks:${JSON.stringify(items)}${cr}`;
+    });
+    nextContent = nextContent.replace(/^incompatibleResourcePacks:\[(.*?)\](\r?)$/m, (_full, inner, cr) => {
+      const items = stripPackList(inner);
+      return `incompatibleResourcePacks:${JSON.stringify(items)}${cr}`;
+    });
+    if (nextContent !== optsContent) {
+      fs.writeFileSync(optsPath, nextContent, 'utf8');
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+function syncActive3DSkinIntoGame(rootDir, username, skinDataUrl, mcVersion = '1.21.4', loaderType = 'vanilla', options = {}) {
   try {
     if (!skinDataUrl || !skinDataUrl.startsWith('data:image/png;base64,')) return;
     const base64Data = skinDataUrl.replace(/^data:image\/png;base64,/, '');
     const skinBuf = Buffer.from(base64Data, 'base64');
     if (skinBuf.length < 100) return;
 
-    const cleanName = (username || 'StevePlayer').replace(/[^a-zA-Z0-9_]/g, '') || 'StevePlayer';
-    const skinsDir = path.join(rootDir, 'CustomSkinLoader', 'LocalSkin', 'skins');
-    if (!fs.existsSync(skinsDir)) fs.mkdirSync(skinsDir, { recursive: true });
-    const targetSkinFile = path.join(skinsDir, `${cleanName}.png`);
-    let writeSkinFile = true;
-    try {
-      if (fs.existsSync(targetSkinFile) && fs.readFileSync(targetSkinFile).equals(skinBuf)) {
-        writeSkinFile = false;
-      }
-    } catch (_) {}
-    if (writeSkinFile) fs.writeFileSync(targetSkinFile, skinBuf);
+    if (!options?.skipLocalSkinOverwrite) {
+      const cleanName = (username || 'StevePlayer').replace(/[^a-zA-Z0-9_]/g, '') || 'StevePlayer';
+      const skinsDir = path.join(rootDir, 'CustomSkinLoader', 'LocalSkin', 'skins');
+      if (!fs.existsSync(skinsDir)) fs.mkdirSync(skinsDir, { recursive: true });
+      const targetSkinFile = path.join(skinsDir, `${cleanName}.png`);
+      let writeSkinFile = true;
+      try {
+        if (fs.existsSync(targetSkinFile) && fs.readFileSync(targetSkinFile).equals(skinBuf)) {
+          writeSkinFile = false;
+        }
+      } catch (_) {}
+      if (writeSkinFile) fs.writeFileSync(targetSkinFile, skinBuf);
+    }
     configureCrackSkinSupport(rootDir);
 
     const optsPath = path.join(rootDir, 'options.txt');
     const packId = 'file/AetherSkinSync.zip';
-    const useCslPerPlayer = isRustCoreType(loaderType) || (loaderType !== 'vanilla' && hasEnabledCustomSkinLoaderMod(rootDir));
+    const normalizedLoader = String(loaderType || 'vanilla').toLowerCase().trim();
+    const isModdedLoader = Boolean(normalizedLoader) && normalizedLoader !== 'vanilla';
+    const shouldAvoidGlobalPack = isRustCoreType(normalizedLoader)
+      || isModdedLoader
+      || Boolean(options?.isMultiplayer)
+      || hasEnabledCustomSkinLoaderMod(rootDir);
 
-    // v40.7 PRO: When CustomSkinLoader is active on a modded loader, detach AetherSkinSync.zip from options.txt
-    // so offline friends NEVER all turn into clones of your Steve/Alex skin — CustomSkinLoader renders each player's own skin!
-    if (useCslPerPlayer) {
-      if (fs.existsSync(optsPath)) {
-        let optsContent = fs.readFileSync(optsPath, 'utf8');
-        if (optsContent.includes('AetherSkinSync.zip')) {
-          optsContent = optsContent.replace(/^resourcePacks:\[(.*?)\](\r?)$/m, (_full, inner, cr) => {
-            let items = [];
-            try { items = JSON.parse(`[${inner}]`); } catch (_) {
-              items = inner.split(',').map((s) => s.trim().replace(/^"|"$/g, '')).filter(Boolean);
-            }
-            items = items.filter((item) => item !== packId && item !== 'AetherSkinSync.zip');
-            if (!items.includes('vanilla')) items.unshift('vanilla');
-            return `resourcePacks:${JSON.stringify(items)}${cr}`;
-          });
-          fs.writeFileSync(optsPath, optsContent, 'utf8');
-        }
-      }
+    // v42.9.2 PRO: Never attach global AetherSkinSync.zip on modded loaders, CustomSkinLoader, or Multiplayer
+    // because overwriting all 18 default skins clones every uncached friend into identical copies of your skin!
+    if (shouldAvoidGlobalPack) {
+      detachAetherSkinSyncResourcePack(rootDir);
       return;
     }
 
@@ -6851,7 +6969,7 @@ async function launchMinecraft(config, callbacks = {}) {
         configureCrackSkinSupport(skinRoot);
       }
       if (skinDataUrl) {
-        syncActive3DSkinIntoGame(skinRoot, cleanName, skinDataUrl, mcVersion, loaderType);
+        syncActive3DSkinIntoGame(skinRoot, cleanName, skinDataUrl, mcVersion, loaderType, { isMultiplayer: hasOnlineServerTarget });
       }
     }
   } else if (authMode === 'aether' && cloudProfile && cloudProfile.mcUsername) {
@@ -6862,7 +6980,7 @@ async function launchMinecraft(config, callbacks = {}) {
       configureCrackSkinSupport(skinRoot);
     }
     if (skinDataUrl) {
-      syncActive3DSkinIntoGame(skinRoot, cleanName, skinDataUrl, mcVersion, loaderType);
+      syncActive3DSkinIntoGame(skinRoot, cleanName, skinDataUrl, mcVersion, loaderType, { isMultiplayer: hasOnlineServerTarget });
     }
   } else {
     const cleanName = (username || 'Player').trim().slice(0, 16) || 'Player';
@@ -6872,7 +6990,7 @@ async function launchMinecraft(config, callbacks = {}) {
       configureCrackSkinSupport(skinRoot);
     }
     if (skinDataUrl) {
-      syncActive3DSkinIntoGame(skinRoot, cleanName, skinDataUrl, mcVersion, loaderType);
+      syncActive3DSkinIntoGame(skinRoot, cleanName, skinDataUrl, mcVersion, loaderType, { isMultiplayer: hasOnlineServerTarget });
     }
   }
 
@@ -7078,6 +7196,16 @@ async function launchMinecraft(config, callbacks = {}) {
         checkedMap[cacheKey] = Date.now();
         try { fs.writeFileSync(markerPath, JSON.stringify(checkedMap, null, 2), 'utf8'); } catch (_) {}
       }
+    } catch (_) {}
+  }
+
+  // v42.9.2 PRO: Auto-ensure CustomSkinLoader + TLauncher/Mojang/Ely.by/LittleSkin config on modded loaders
+  // so Multiplayer friends' skins render accurately even after swapping server modpacks.
+  if (crackSkinSync !== false && ['fabric', 'forge', 'neoforge', 'quilt'].includes(effectiveLoaderType)) {
+    try {
+      await ensureCustomSkinLoaderMod(gameDirectory, mcVersion, effectiveLoaderType, callbacks.onStatus);
+      configureCrackSkinSupport(gameDirectory);
+      detachAetherSkinSyncResourcePack(gameDirectory);
     } catch (_) {}
   }
 
@@ -13585,7 +13713,10 @@ const ONLINE_SKIN_PRESETS = {
 
 function fetchBufferHttps(url, timeoutMs = 12000, redirectsLeft = 6, allowedHosts = null) {
   return new Promise((resolve, reject) => {
-    const safeUrl = String(url || '').replace(/^http:\/\/textures\.minecraft\.net\//i, 'https://textures.minecraft.net/');
+    const safeUrl = String(url || '').replace(
+      /^http:\/\/((?:textures\.minecraft\.net|auth\.tlauncher\.org|skinsystem\.ely\.by|littleskin\.cn)\/)/i,
+      'https://$1'
+    );
     let parsedUrl;
     try {
       parsedUrl = new URL(safeUrl);
@@ -13598,7 +13729,7 @@ function fetchBufferHttps(url, timeoutMs = 12000, redirectsLeft = 6, allowedHost
     if (Array.isArray(allowedHosts) && !allowedHosts.some((h) => parsedUrl.hostname === h || parsedUrl.hostname.endsWith(`.${h}`))) {
       return reject(new Error('Nguồn chuyển hướng không nằm trong danh sách máy chủ cho phép.'));
     }
-    const req = https.get(safeUrl, { headers: { 'User-Agent': 'BlockWay-Launcher/42.8.0' }, timeout: timeoutMs }, (res) => {
+    const req = https.get(safeUrl, { headers: { 'User-Agent': 'BlockWay-Launcher/42.9.2' }, timeout: timeoutMs }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
         if (redirectsLeft <= 0) return reject(new Error('Quá nhiều chuyển hướng khi tải Skin.'));
@@ -13747,7 +13878,7 @@ async function applyOnlineSkinToWardrobe({
   if (!normalizedUrl) throw new Error('Chưa có đường dẫn ảnh Skin hợp lệ.');
 
   const parsed = new URL(normalizedUrl);
-  const allowedHosts = ['textures.minecraft.net', 'mc-heads.net', 'minotar.net', 'crafatar.com', 'littleskin.cn', 'ely.by', 'skinsystem.ely.by'];
+  const allowedHosts = ['textures.minecraft.net', 'mc-heads.net', 'minotar.net', 'crafatar.com', 'littleskin.cn', 'ely.by', 'skinsystem.ely.by', 'auth.tlauncher.org'];
   if (!allowedHosts.some((h) => parsed.hostname === h || parsed.hostname.endsWith(`.${h}`))) {
     throw new Error('Nguồn tải Skin không nằm trong danh sách máy chủ chính thức.');
   }
@@ -13817,14 +13948,12 @@ async function installFriendSkinSyncPack({
 
   configureCrackSkinSupport(targetDir);
 
-  // Detach AetherSkinSync.zip from options.txt if CustomSkinLoader is now active so friends never clone your skin!
-  if (hasEnabledCustomSkinLoaderMod(targetDir)) {
-    try {
-      equipResourcePackInGame(targetDir, 'AetherSkinSync.zip', false);
-    } catch (_) {}
+  // Detach AetherSkinSync.zip from options.txt if CustomSkinLoader or modded loader is active so friends never clone your skin!
+  if (hasEnabledCustomSkinLoaderMod(targetDir) || ['fabric', 'forge', 'neoforge', 'quilt'].includes(effectiveLoader)) {
+    detachAetherSkinSyncResourcePack(targetDir);
   }
 
-  // Optionally pre-cache any friend usernames into LocalSkin
+  // Optionally pre-cache any friend usernames into LocalSkin via Mojang -> TLauncher -> Ely.by -> LittleSkin
   const syncedFriends = [];
   const skinsDir = path.join(targetDir, 'CustomSkinLoader', 'LocalSkin', 'skins');
   fs.mkdirSync(skinsDir, { recursive: true });
@@ -13832,9 +13961,9 @@ async function installFriendSkinSyncPack({
     const fName = String(rawFriend || '').trim().replace(/[^A-Za-z0-9_]/g, '');
     if (fName.length < 3 || fName.length > 16) continue;
     try {
-      const buf = await fetchBufferHttps(`https://mc-heads.net/skin/${encodeURIComponent(fName)}`, 8000);
-      if (buf && buf.length > 100 && buf[0] === 0x89 && buf[1] === 0x50) {
-        fs.writeFileSync(path.join(skinsDir, `${fName}.png`), buf);
+      const skinRes = await resolveOnlineSkinByUsername(fName);
+      if (skinRes?.ok && skinRes.buffer) {
+        fs.writeFileSync(path.join(skinsDir, `${fName}.png`), skinRes.buffer);
         syncedFriends.push(fName);
       }
     } catch (_) {}
@@ -13848,6 +13977,143 @@ async function installFriendSkinSyncPack({
     skipped,
     syncedFriends
   };
+}
+
+function fetchJsonShort(url, timeoutMs = 4500, redirectsLeft = 4) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(String(url || ''));
+    } catch (_) {
+      return reject(new Error('Invalid URL'));
+    }
+    if (parsed.protocol !== 'https:') {
+      return reject(new Error('HTTPS required'));
+    }
+    const req = https.get(parsed.toString(), {
+      agent: httpsKeepAliveAgent,
+      timeout: timeoutMs,
+      headers: { 'User-Agent': 'BlockWay-Launcher/42.9.2' }
+    }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
+        res.resume();
+        const nextUrl = res.headers.location.startsWith('http')
+          ? res.headers.location
+          : new URL(res.headers.location, parsed.toString()).toString();
+        return fetchJsonShort(nextUrl, timeoutMs, redirectsLeft - 1).then(resolve).catch(reject);
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`HTTP ${res.statusCode}`));
+      }
+      let raw = '';
+      res.on('data', (chunk) => { raw += chunk; });
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(raw));
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+    req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('Timeout')));
+  });
+}
+
+async function resolveOnlineSkinByUsername(username, options = {}) {
+  const clean = String(username || '').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 16);
+  if (!clean) return { ok: false, source: 'none' };
+
+  const timeoutMs = Number(options?.timeoutMs) > 0 ? Number(options.timeoutMs) : 4500;
+  const fetchJsonFn = typeof options?.fetchJsonFn === 'function'
+    ? options.fetchJsonFn
+    : (u) => fetchJsonShort(u, timeoutMs);
+  const fetchBufferFn = typeof options?.fetchBufferFn === 'function'
+    ? options.fetchBufferFn
+    : (u, hosts) => fetchBufferHttps(u, timeoutMs, 4, hosts);
+
+  const allowedSkinHosts = ['textures.minecraft.net', 'auth.tlauncher.org', 'skinsystem.ely.by', 'ely.by', 'littleskin.cn'];
+  const isPng = (buf) => Buffer.isBuffer(buf) && buf.length > 100 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+
+  const normalizeSkinResult = async (source, rawUrl, model) => {
+    const texUrl = String(rawUrl || '').trim().replace(
+      /^http:\/\/((?:textures\.minecraft\.net|auth\.tlauncher\.org|skinsystem\.ely\.by|littleskin\.cn)\/)/i,
+      'https://$1'
+    );
+    if (!texUrl) return null;
+    const buf = await fetchBufferFn(texUrl, allowedSkinHosts);
+    if (!isPng(buf)) return null;
+    return {
+      ok: true,
+      buffer: buf,
+      dataUrl: `data:image/png;base64,${buf.toString('base64')}`,
+      model: model === 'slim' ? 'slim' : 'default',
+      source,
+      url: texUrl
+    };
+  };
+
+  const builtinResolvers = {
+    mojang: async (name) => {
+      const prof = await fetchJsonFn(`https://api.mojang.com/users/profiles/minecraft/${encodeURIComponent(name)}`);
+      if (!prof?.id) return null;
+      const session = await fetchJsonFn(`https://sessionserver.mojang.com/session/minecraft/profile/${encodeURIComponent(prof.id)}`);
+      const texProp = Array.isArray(session?.properties) ? session.properties.find((p) => p?.name === 'textures' && p?.value) : null;
+      if (!texProp?.value) return null;
+      const decoded = JSON.parse(Buffer.from(texProp.value, 'base64').toString('utf8'));
+      const skinObj = decoded?.textures?.SKIN;
+      if (!skinObj?.url) return null;
+      const model = skinObj.metadata?.model === 'slim' ? 'slim' : 'default';
+      return normalizeSkinResult('mojang', skinObj.url, model);
+    },
+    tlauncher: async (name) => {
+      const data = await fetchJsonFn(`https://auth.tlauncher.org/skin/profile/texture/login/${encodeURIComponent(name)}`);
+      const skinObj = data?.SKIN;
+      if (!skinObj?.url) return null;
+      const model = skinObj.metadata?.model === 'slim' ? 'slim' : 'default';
+      return normalizeSkinResult('tlauncher', skinObj.url, model);
+    },
+    elyby: async (name) => {
+      const data = await fetchJsonFn(`https://skinsystem.ely.by/textures/${encodeURIComponent(name)}`);
+      const skinObj = data?.SKIN;
+      if (!skinObj?.url) return null;
+      const model = skinObj.metadata?.model === 'slim' ? 'slim' : 'default';
+      return normalizeSkinResult('elyby', skinObj.url, model);
+    },
+    littleskin: async (name) => {
+      const data = await fetchJsonFn(`https://littleskin.cn/csl/${encodeURIComponent(name)}.json`);
+      const skins = data?.skins;
+      if (!skins || (!skins.slim && !skins.default)) return null;
+      const hash = skins.slim || skins.default;
+      const model = skins.slim && !skins.default ? 'slim' : 'default';
+      return normalizeSkinResult('littleskin', `https://littleskin.cn/textures/${encodeURIComponent(hash)}`, model);
+    }
+  };
+
+  const providersList = Array.isArray(options?.providers) && options.providers.length > 0
+    ? options.providers
+    : ['mojang', 'tlauncher', 'elyby', 'littleskin'];
+
+  for (const prov of providersList) {
+    try {
+      const res = typeof prov === 'function'
+        ? await prov(clean)
+        : (builtinResolvers[String(prov).toLowerCase()] ? await builtinResolvers[String(prov).toLowerCase()](clean) : null);
+      if (res && res.ok && isPng(res.buffer)) {
+        return {
+          ok: true,
+          buffer: res.buffer,
+          dataUrl: res.dataUrl || `data:image/png;base64,${res.buffer.toString('base64')}`,
+          model: res.model === 'slim' ? 'slim' : 'default',
+          source: res.source || (typeof prov === 'string' ? prov.toLowerCase() : 'custom'),
+          url: res.url || ''
+        };
+      }
+    } catch (_) {}
+  }
+
+  return { ok: false, source: 'none' };
 }
 
 /* ---------------- Upgrade 2: Lunar-Style 1-Click PvP / BedWars HUD Mode ---------------- */
@@ -17748,6 +18014,10 @@ module.exports = {
   removeCustomLocalCape,
   getCustomLocalCape,
   configureCrackSkinSupport,
+  syncActive3DSkinIntoGame,
+  detachAetherSkinSyncResourcePack,
+  ensureCustomSkinLoaderMod,
+  resolveOnlineSkinByUsername,
   setModUserDisabledFlags,
   normalizeKeyCodeForConflict,
   pingMinecraftServer,
