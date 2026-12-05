@@ -1,19 +1,19 @@
 {
-  "version": "42.9.0",
-  "generatedAt": "2026-12-05T04:41:27.622Z",
+  "version": "42.9.1",
+  "generatedAt": "2026-12-05T05:55:25.098Z",
   "algorithm": "sha256",
   "files": {
     "package.json": {
-      "sha256": "417dfa7002716265680176b356cdd92b8be833be6d9e37ff6bfac8854701b903",
-      "size": 2584
+      "sha256": "6c159ed39770af3ae2dad7763a34fbe81ae103b74a64e536fb0e2185256ff3ad",
+      "size": 2580
     },
     "src/aether-cloud-auth.js": {
       "sha256": "52017e2eace13720f3a038dbc216d8df4ff700bac3951788a90793726cc99fd4",
       "size": 100
     },
     "src/launcher-engine.js": {
-      "sha256": "da7ff55acfd36bd781e1a3a3c3147e4d32123d525ec1c14a553b227636654205",
-      "size": 729939
+      "sha256": "22e8184c6023780c7dd48e8c4302c59830570b27b69ffb74ff78fecba0f7aba0",
+      "size": 736779
     },
     "src/main.js": {
       "sha256": "643b33b574bd380d4553c7799e31aac29edd95ddae753ba426ec20893a1cb2fb",
@@ -76,16 +76,16 @@
       "size": 4383
     },
     "src/ui/horizon-glass.css": {
-      "sha256": "3f44a76f8bf36a091d3423c0de06e5e0d37b7dcafd8d90990b846a6c5d00719b",
-      "size": 87526
+      "sha256": "61c8cc25303f17e9706fca83c960eae02efa04d81ea50e920a77b8bd17a78720",
+      "size": 88297
     },
     "src/ui/horizon-glass.js": {
       "sha256": "cd61335ebd970dd5655abc759b82620f43a5e6cd01c67a80c814713de510d421",
       "size": 31260
     },
     "src/ui/index.html": {
-      "sha256": "92a3c12c0b146a1374ad61492180177b2c66124065748d68e5cac4c9719bb138",
-      "size": 240807
+      "sha256": "a974d9933d65b63c322aad3873e767caf20e218e374fd1d51d2630ad8136a10f",
+      "size": 241076
     },
     "src/ui/installer-eula.txt": {
       "sha256": "9f493c67ec1d18ce85b7dd0c43283182b37962f80219a189b4703b649f16e94c",
@@ -100,7 +100,7 @@
       "size": 830387
     },
     "src/ui/renderer.js": {
-      "sha256": "687100a76696ec786232645f75f239228770b2ae7b1af6f8df6d9b80ec155e16",
+      "sha256": "73877a70d6a865303f201d54dd0b5d86272490da19299d4b73a960baa7d6f399",
       "size": 190470
     },
     "src/ui/skinview3d.bundle.js": {
@@ -108,8 +108,8 @@
       "size": 477198
     },
     "src/ui/store-features.js": {
-      "sha256": "6fdcd1fba358a8edb058e219150899dc913ae645d0cbed75735e9249a159d925",
-      "size": 526848
+      "sha256": "bcd62e47e461e9e4d08c8dc8d0a2a2da412e5759a8b4434bbee165c933ae17b6",
+      "size": 527544
     },
     "src/ui/styles.css": {
       "sha256": "7b942245d70a9cc56ab3107a4c67ed64da15e619a7d6b0402457148403961048",

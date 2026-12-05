@@ -4993,8 +4993,8 @@ async function openCrashDoctorModal(exitCode = null, autoHealOnOpen = true) {
     if (!btnRelaunch) return;
     btnRelaunch.disabled = Boolean(busy);
     btnRelaunch.textContent = busy
-      ? '⏳ Đang tự sửa lỗi — Vui lòng đợi...'
-      : '🚀 Đã Sửa Xong — Vào Lại Game Ngay';
+      ? '⏳ Đang tự sửa lỗi...'
+      : '🚀 Vào Lại Game Ngay';
   };
 
   const setDoctorStatus = (html, isErr = false) => {
@@ -5032,6 +5032,7 @@ async function openCrashDoctorModal(exitCode = null, autoHealOnOpen = true) {
   }
 
   const realIssues = (res.causes || []).filter((c) => c.severity === 'high' || c.severity === 'medium');
+  const hasTargetedFix = (res.actions || []).some((a) => ['disable-mod', 'install-mod', 'increase-ram', 'install-java'].includes(a.type));
 
   const renderCauses = (causesList) => {
     if (!causesEl) return;
@@ -5051,19 +5052,24 @@ async function openCrashDoctorModal(exitCode = null, autoHealOnOpen = true) {
 
   if (subEl) {
     subEl.innerHTML = realIssues.length > 0
-      ? `Phát hiện <strong>${realIssues.length} vấn đề</strong> trong cấu hình <strong>${escapeHtml(targetLabel)}</strong>. Hệ thống đang <strong>tự động sửa lỗi & đồng bộ Mod</strong> cho bạn:`
-      : `Đã kiểm tra nhật ký & thư mục <code>mods/</code> cho <strong>${escapeHtml(targetLabel)}</strong>:`;
+      ? `Phát hiện <strong>${realIssues.length} vấn đề</strong> trong cấu hình <strong>${escapeHtml(targetLabel)}</strong>${hasTargetedFix ? ' — hệ thống đang <strong>tự động khắc phục</strong> cho bạn:' : ':'}`
+      : `Đã kiểm tra nhật ký &amp; thư mục <code>mods/</code> cho <strong>${escapeHtml(targetLabel)}</strong>:`;
   }
 
   if (rawLogEl) {
     rawLogEl.textContent = res.rawExcerpt || res.rawSnippet || 'Chưa có dữ liệu nhật ký lỗi.';
   }
+  const detailsEl = modal.querySelector('.crash-raw-details');
+  if (detailsEl) {
+    detailsEl.open = Boolean((realIssues.length === 0 || !hasTargetedFix) && res.hasCrash);
+  }
 
   // Automatic 1-Click Healer routine that fixes all detected issues without blocking popups
   const executeAutoHealAll = async () => {
     setRelaunchBusy(true);
-    setDoctorStatus(`⏳ <strong>Đang tự động sửa lỗi:</strong> Quét SHA-1 toàn bộ Mod, tải thư viện còn thiếu và đồng bộ cho <strong>${escapeHtml(targetLabel)}</strong>...`);
+    setDoctorStatus(`⏳ <strong>Đang tự động sửa lỗi:</strong> Xử lý mod gây văng, kiểm tra thư viện còn thiếu và đồng bộ cho <strong>${escapeHtml(targetLabel)}</strong>...`);
     const fixedNotes = [];
+    const preDisabledSet = new Set();
 
     try {
       if (!isPackCrash && state.selectedCore === 'vanilla' && typeof window.selectMcVersionAndCore === 'function') {
@@ -5074,12 +5080,15 @@ async function openCrashDoctorModal(exitCode = null, autoHealOnOpen = true) {
       const effectiveCoreNow = isPackCrash ? (targetCore === 'vanilla' ? 'fabric' : targetCore) : (state.selectedCore === 'vanilla' ? 'fabric' : state.selectedCore);
       const acts = Array.isArray(res.actions) ? res.actions : [];
 
-      // 1. Handle conflict mods, RAM & Java upgrades first
+      // 1. Handle conflict & crash-culprit mods, RAM & Java upgrades FIRST
       for (const act of acts) {
-        if (act.type === 'disable-mod' && act.reason === 'conflict' && act.fileName) {
+        if (act.type === 'disable-mod' && (act.reason === 'conflict' || act.reason === 'crash-culprit') && act.fileName) {
           try {
             const tr = await window.aetherAPI.toggleLocalAddon(targetDir, 'mods', act.fileName);
-            if (tr?.ok && tr.enabled === false) fixedNotes.push(`Tắt xung đột ${act.fileName}`);
+            if (tr?.ok && tr.enabled === false) {
+              preDisabledSet.add(act.fileName);
+              fixedNotes.push(act.reason === 'crash-culprit' ? `Tắt Mod gây văng ${act.fileName}` : `Tắt xung đột ${act.fileName}`);
+            }
           } catch (_) {}
         } else if (act.type === 'increase-ram') {
           const targetGB = Math.min(16, Math.max((targetRam || 4) + 2, Number(act.targetRam) || 6));
@@ -5107,7 +5116,7 @@ async function openCrashDoctorModal(exitCode = null, autoHealOnOpen = true) {
 
       // 2. Sync & strictly upgrade all local mods + auto-resolve JIJ dependencies
       const upgradedFromSet = new Set();
-      const alreadyDisabledSet = new Set();
+      const alreadyDisabledSet = new Set(preDisabledSet);
       const syncRes = await window.aetherAPI.syncAllModsToVersion({
         gameDir: targetDir,
         mcVersion: targetVer,
@@ -5123,10 +5132,12 @@ async function openCrashDoctorModal(exitCode = null, autoHealOnOpen = true) {
         if (upList.length > 0) fixedNotes.push(`Nâng cấp ${upList.length} Mod sang bản ${targetVer}`);
         if (depList.length > 0) fixedNotes.push(`Cài thư viện ${depList.join(', ')}`);
         if (disList.length > 0) fixedNotes.push(`Tự tắt ${disList.length} Mod chưa hỗ trợ bản ${targetVer} (${disList.join(', ')})`);
-        if (keptList.length > 0 && upList.length === 0 && disList.length === 0) fixedNotes.push(`Kiểm tra ${keptList.length} Mod chuẩn bản ${targetVer}`);
+        if (keptList.length > 0 && upList.length === 0 && disList.length === 0 && preDisabledSet.size === 0) {
+          fixedNotes.push(`Kiểm tra ${keptList.length} Mod chuẩn bản ${targetVer}`);
+        }
       }
 
-      // 3. Ensure every explicitly detected missing library is installed & any un-upgraded offending jar is disabled
+      // 3. Ensure every explicitly detected missing library is installed & any remaining offending jar is disabled
       for (const act of acts) {
         if (act.type === 'install-mod' && act.slug) {
           try {
@@ -5141,11 +5152,12 @@ async function openCrashDoctorModal(exitCode = null, autoHealOnOpen = true) {
               fixedNotes.push(`Cài thư viện ${r.fileName}`);
             }
           } catch (_) {}
-        } else if (act.type === 'disable-mod' && act.reason !== 'conflict' && act.fileName) {
+        } else if (act.type === 'disable-mod' && act.reason !== 'conflict' && act.reason !== 'crash-culprit' && act.fileName) {
           if (!upgradedFromSet.has(act.fileName) && !alreadyDisabledSet.has(act.fileName)) {
             try {
               const tr = await window.aetherAPI.toggleLocalAddon(targetDir, 'mods', act.fileName);
               if (tr?.ok && tr.enabled === false) {
+                alreadyDisabledSet.add(act.fileName);
                 fixedNotes.push(`Tự tắt ${act.fileName}`);
               }
             } catch (_) {}
@@ -5169,17 +5181,18 @@ async function openCrashDoctorModal(exitCode = null, autoHealOnOpen = true) {
 
       const summaryDetail = fixedNotes.length > 0 ? fixedNotes.join(' • ') : `Tất cả Mod đã khớp chuẩn với MC ${targetVer}`;
       if (subEl) {
-        subEl.innerHTML = `✅ <strong>Đã xử lý xong toàn bộ xung đột &amp; thư viện thiếu</strong> cho <strong>${escapeHtml(targetLabel)}</strong>:`;
+        subEl.innerHTML = `✅ <strong>Đã xử lý xong vấn đề phát hiện được</strong> cho <strong>${escapeHtml(targetLabel)}</strong>:`;
       }
       renderCauses([
+        ...(res.causes || []),
         {
           severity: 'ok',
-          title: `✅ Đã tự động sửa lỗi & đồng bộ toàn bộ Mod cho ${targetLabel}!`,
-          detail: `${summaryDetail}. Bây giờ bạn có thể bấm ngay nút "🚀 Đã Sửa Xong — Vào Lại Game Ngay"!`
+          title: `✅ Đã hoàn tất xử lý cho ${targetLabel}`,
+          detail: `${summaryDetail}. Bây giờ bạn có thể bấm nút "🚀 Vào Lại Game Ngay"!`
         }
       ]);
       setDoctorStatus(`🎉 <strong>Hoàn tất tự động sửa lỗi:</strong> ${escapeHtml(summaryDetail)}!`);
-      showAetherNotification(`✅ Bác Sĩ Crash đã tự động sửa lỗi & đồng bộ Mod (${summaryDetail})!`, 'success', 5500);
+      showAetherNotification(`✅ Bác Sĩ Crash đã xử lý xong (${summaryDetail})!`, 'success', 5500);
     } catch (err) {
       setDoctorStatus(`⚠️ Lỗi trong quá trình tự sửa: ${escapeHtml(err.message)}`, true);
     } finally {
@@ -5189,11 +5202,13 @@ async function openCrashDoctorModal(exitCode = null, autoHealOnOpen = true) {
 
   if (actionsEl) {
     const acts = Array.isArray(res.actions) ? [...res.actions] : [];
-    const healAllBtnHtml = `
+    const healAllBtnHtml = hasTargetedFix
+      ? `
       <button class="btn-fps-boost-1click" id="btnCrashAutoHealAll" style="padding:10px 16px;font-size:13px;font-weight:800;width:100%;justify-content:center;margin-bottom:6px;">
         ✨ Tự Động Sửa Tất Cả &amp; Đồng Bộ Toàn Bộ Mod Ngay (1-Click)
       </button>
-    `;
+    `
+      : '';
     const itemBtnsHtml = acts.map((act, idx) => `
       <button class="vtype-btn crash-fix-btn" data-fixidx="${idx}" style="padding:8px 12px;font-size:12px;text-align:left;">
         ${escapeHtml(act.label)}
@@ -5278,8 +5293,8 @@ async function openCrashDoctorModal(exitCode = null, autoHealOnOpen = true) {
     });
   }
 
-  // Auto-run healing immediately when issues are detected!
-  if (autoHealOnOpen && realIssues.length > 0) {
+  // Auto-run healing ONLY when real actionable issues with targeted fixes are detected!
+  if (autoHealOnOpen && realIssues.length > 0 && hasTargetedFix) {
     const btnHealAll = document.getElementById('btnCrashAutoHealAll');
     if (btnHealAll) {
       btnHealAll.disabled = true;

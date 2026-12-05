@@ -2913,3 +2913,30 @@ html.is-gameplay-hibernated #skinViewerCanvas {
   color: #ffffff !important;
   box-shadow: 0 3px 12px var(--accent-glow) !important;
 }
+
+/* ---------- 15. v42.9.1 PRO: SINGLE-ROW CRASH DOCTOR MODAL FOOTER ---------- */
+#crashDoctorModal .crash-modal-foot {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  flex-wrap: wrap !important;
+  gap: 8px !important;
+}
+
+#crashDoctorModal .crash-modal-foot-right {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  flex-wrap: nowrap !important;
+  gap: 8px !important;
+}
+
+#crashDoctorModal .crash-modal-foot button {
+  white-space: nowrap !important;
+  padding: 8px 13px !important;
+  font-size: 12.5px !important;
+  min-height: 36px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}

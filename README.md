@@ -1,4 +1,4 @@
-# ⚡ BlockWay Launcher v42.9.0 PRO — Pure Horizon Glass Unified Edition (`blockway-launcher`)
+# ⚡ BlockWay Launcher v42.9.1 PRO — Pure Horizon Glass Unified Edition (`blockway-launcher`)
 
 <p align="center">
   <img src="src/ui/app-banner.png" alt="BlockWay Launcher — Every World, One Place" width="100%" style="border-radius:14px;" />
@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://buiduchuy2010qn-prog.github.io/blockway-launcher/"><img src="https://img.shields.io/badge/Official_Website-BlockWay_Launcher-0284c7?style=for-the-badge" alt="Website" /></a>
-  <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher/releases/latest"><img src="https://img.shields.io/badge/Release-v42.9.0_PRO-6b4bff?style=for-the-badge" alt="Latest Release" /></a>
+  <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher/releases/latest"><img src="https://img.shields.io/badge/Release-v42.9.1_PRO-6b4bff?style=for-the-badge" alt="Latest Release" /></a>
   <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher"><img src="https://img.shields.io/badge/Minecraft_1.7.10_to_26.3-8_Core_Loaders_+_Horizon_Rust-f97316?style=for-the-badge" alt="8 Core Loaders" /></a>
 </p>
 
@@ -15,6 +15,13 @@
 🌐 **Trang chủ chính thức:** **[https://buiduchuy2010qn-prog.github.io/blockway-launcher/](https://buiduchuy2010qn-prog.github.io/blockway-launcher/)**
 
 ---
+
+## ✨ Điểm mới trong `v42.9.1 PRO` (Smart Crash Doctor 2.0 & Clean Modal Footer)
+
+- **🩺 Bác Sĩ Crash 2.0 — Bắt chuẩn xác lỗi Mod gây văng game (`v42.9.1 PRO`):**
+  - **Nhận diện lỗi nạp Entrypoint, `ModLoadingException` & lệch API giữa 2 Mod:** Phân tích chính xác ngoại lệ Java (`NoSuchMethodError`, `NoClassDefFoundError`, `IncompatibleClassChangeError`, `LinkageError`...) và dòng `provided by '<modId>'`, chỉ rõ tệp `.jar` gây văng kèm Mod nền liên quan.
+  - **Chuẩn hóa mã thoát & Loại bỏ báo xanh sai:** Chuyển mã thoát 32-bit Windows (`4294967295` → `-1`), không bao giờ hiện *"không phát hiện xung đột"* màu xanh khi game vừa văng (`severity: 'medium'`), tự mở trích đoạn Crash Log khi cần đối chiếu.
+  - **Tự tắt đúng Mod gây văng & Giao diện 1 hàng:** `executeAutoHealAll` xử lý trực tiếp hành động `crash-culprit` trước khi đồng bộ Mod và giữ nguyên thẻ chẩn đoán gốc; chân hộp thoại `#crashDoctorModal` căn 1 hàng gọn không rớt nút `Đóng`.
 
 ## ✨ Điểm mới trong `v42.9.0 PRO` (Instant Fabric/Java Launch & Zero-Overlap Launching Bar)
 

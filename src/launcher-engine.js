@@ -106,7 +106,7 @@ const httpsKeepAliveAgent = new https.Agent({ keepAlive: true, maxSockets: 8, ke
 function fetchJson(url, redirectsLeft = 6) {
   return new Promise((resolve, reject) => {
     const req = https
-      .get(url, { agent: httpsKeepAliveAgent, timeout: 25000, headers: { 'User-Agent': 'BlockWay-Launcher/42.9.0 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)' } }, (res) => {
+      .get(url, { agent: httpsKeepAliveAgent, timeout: 25000, headers: { 'User-Agent': 'BlockWay-Launcher/42.9.1 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)' } }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
           if (redirectsLeft <= 0) return reject(new Error(`Quá nhiều chuyển hướng HTTP: ${url}`));
@@ -10702,7 +10702,10 @@ async function syncCoopModBasket({ gameDir, instanceDir, mcVersion = '1.21.4', l
 }
 
 function analyzeMinecraftCrash({ gameDir, instanceDir, mcVersion = '1.21.4', loaderType = 'fabric', ramGB = 4, consoleLines = [], recentLogs = '', exitCode = 0 }) {
-  const numericExit = (exitCode === null || exitCode === undefined) ? 0 : Number(exitCode);
+  const rawExit = (exitCode === null || exitCode === undefined) ? 0 : Number(exitCode);
+  const numericExit = (Number.isFinite(rawExit) && rawExit > 0x7FFFFFFF && rawExit <= 0xFFFFFFFF)
+    ? (rawExit | 0)
+    : (Number.isFinite(rawExit) ? rawExit : 0);
   const rootDir = (instanceDir && fs.existsSync(instanceDir))
     ? instanceDir
     : (gameDir && String(gameDir).trim() ? String(gameDir).trim() : getDefaultGameDir());
@@ -10722,7 +10725,8 @@ function analyzeMinecraftCrash({ gameDir, instanceDir, mcVersion = '1.21.4', loa
           return { name: f, full, mtimeMs };
         })
         .sort((a, b) => b.mtimeMs - a.mtimeMs);
-      if (files.length > 0 && (Date.now() - files[0].mtimeMs < 3 * 60 * 1000)) {
+      const maxCrashAgeMs = numericExit !== 0 ? 15 * 60 * 1000 : 5 * 60 * 1000;
+      if (files.length > 0 && (Date.now() - files[0].mtimeMs < maxCrashAgeMs)) {
         crashFilePath = files[0].full;
         crashReportText = fs.readFileSync(files[0].full, 'utf8').slice(0, 28000);
       }
@@ -10773,6 +10777,14 @@ function analyzeMinecraftCrash({ gameDir, instanceDir, mcVersion = '1.21.4', loa
   } catch (_) {}
 
   const modIdToJar = new Map();
+  const normModIdToJar = new Map();
+  const registerModJar = (id, jarName) => {
+    const clean = String(id || '').toLowerCase().trim();
+    if (!clean) return;
+    if (!modIdToJar.has(clean)) modIdToJar.set(clean, jarName);
+    const norm = clean.replace(/[^a-z0-9]/g, '');
+    if (norm && !normModIdToJar.has(norm)) normModIdToJar.set(norm, jarName);
+  };
   const diskProvidedIds = new Set(['minecraft', 'java', 'fabricloader', 'quilt_loader', 'forge', 'neoforge', 'mixinextras']);
   const diskRequiredIds = new Set();
   const activeInstalledSlugs = new Set();
@@ -10783,13 +10795,16 @@ function analyzeMinecraftCrash({ gameDir, instanceDir, mcVersion = '1.21.4', loa
     const knownSlug = matchKnownSlugByFilename(jarName) || entry?.slug || '';
     if (knownSlug) activeInstalledSlugs.add(knownSlug.toLowerCase());
     if (entry?.modId) {
-      modIdToJar.set(entry.modId, jarName);
+      registerModJar(entry.modId, jarName);
       diskProvidedIds.add(entry.modId);
       const mapped = resolveModIdToInstallSlug(entry.modId);
       if (mapped) activeInstalledSlugs.add(mapped.toLowerCase());
     }
     if (Array.isArray(entry?.providedIds)) {
-      entry.providedIds.forEach((p) => diskProvidedIds.add(p));
+      entry.providedIds.forEach((p) => {
+        diskProvidedIds.add(p);
+        registerModJar(p, jarName);
+      });
     }
     // Collect required deps from mods that themselves match target MC version
     const compat = !(entry?.mcDepSpec && !doesMcVersionSatisfySpec(mcVersion, entry.mcDepSpec));
@@ -10798,6 +10813,32 @@ function analyzeMinecraftCrash({ gameDir, instanceDir, mcVersion = '1.21.4', loa
     }
   }
   if (metaDirty && fs.existsSync(modsDir)) writeModsMetaManifest(modsDir, meta);
+
+  const findJarForModId = (rawId) => {
+    const cleanId = String(rawId || '').toLowerCase().trim();
+    if (!cleanId) return '';
+    if (modIdToJar.has(cleanId)) return modIdToJar.get(cleanId);
+    const normId = cleanId.replace(/[^a-z0-9]/g, '');
+    if (normId && normModIdToJar.has(normId)) return normModIdToJar.get(normId);
+    if (normId.length >= 4) {
+      return activeMods.find((f) => f.toLowerCase().replace(/[^a-z0-9]/g, '').includes(normId)) || '';
+    }
+    return '';
+  };
+
+  const extractTopCrashException = (text) => {
+    const src = String(text || '');
+    const causedMatch = src.match(/^\s*Caused by:\s*(.+)$/im);
+    const topMatch = src.match(/^\s*(?:java\.\w+(?:\.\w+)*(?:Error|Exception)|net\.\w+(?:\.\w+)*(?:Error|Exception)|org\.spongepowered\.\S*(?:Error|Exception)|[\w.]+(?:Exception|Error)):\s*.+$/im);
+    const causedByLine = causedMatch ? causedMatch[1].trim().slice(0, 220) : '';
+    const topErrLine = topMatch ? topMatch[0].trim().slice(0, 220) : '';
+    const probe = causedByLine || topErrLine;
+    const clsMatch = probe.match(/([A-Za-z0-9_$]+(?:Error|Exception))\b/);
+    const errClass = clsMatch ? clsMatch[1] : '';
+    return { causedByLine, topErrLine, errClass };
+  };
+
+  const crashInfo = extractTopCrashException(crashReportText || latestLogText || joinedConsole);
 
   // 1. Check REAL OptiFine + Sodium / Embeddium / Iris jar conflict (never trigger on harmless Iris/ETF log lines mentioning "OptiFine" shaderpacks!)
   const optifineJar = activeMods.find((f) => isProprietaryOptifineFile(f) || /optifabric/i.test(f));
@@ -10922,6 +10963,79 @@ function analyzeMinecraftCrash({ gameDir, instanceDir, mcVersion = '1.21.4', loa
     });
   }
 
+  // 5a. Detect Fabric/Quilt entrypoint crashes, Forge/NeoForge ModLoadingException, and Mod-vs-Mod API linkage crashes
+  const culpritEntries = [];
+  const seenCulpritIds = new Set(['minecraft', 'java', 'fabricloader', 'quilt_loader', 'forge', 'neoforge']);
+  const culpritPatterns = [
+    { rx: /Could not execute entrypoint stage '([^']+)' due to errors,\s*provided by '([a-z0-9_.-]+)'(?:\s+at\s+'([^']+)')?/gi, stageIdx: 1, idIdx: 2 },
+    { rx: /ModLoadingException:[^\r\n]*?\b([a-z0-9_.-]+)\s+has failed to load correctly/gi, stageIdx: 0, idIdx: 1, defaultStage: 'tải mod' },
+    { rx: /Failed to create mod instance\.\s*ModID:\s*([a-z0-9_.-]+)/gi, stageIdx: 0, idIdx: 1, defaultStage: 'khởi tạo' }
+  ];
+  for (const pat of culpritPatterns) {
+    let m;
+    while ((m = pat.rx.exec(combined)) !== null) {
+      const modId = String(m[pat.idIdx] || '').toLowerCase().trim();
+      const stage = pat.stageIdx ? String(m[pat.stageIdx] || '').trim() : (pat.defaultStage || 'khởi động');
+      if (!modId || seenCulpritIds.has(modId)) continue;
+      seenCulpritIds.add(modId);
+      culpritEntries.push({ modId, stage });
+    }
+  }
+
+  const linkageSource = crashInfo.causedByLine || crashInfo.topErrLine || combined;
+  const linkageMatch = linkageSource.match(/\b(NoSuchMethodError|NoClassDefFoundError|IncompatibleClassChangeError|AbstractMethodError|NoSuchFieldError|LinkageError|VerifyError)\b/);
+  const isLinkageErr = Boolean(linkageMatch);
+  const displayErrClass = (linkageMatch && linkageMatch[1]) || crashInfo.errClass || 'RuntimeException';
+  const pkgSkipTokens = new Set(['java', 'lang', 'util', 'io', 'com', 'net', 'org', 'github', 'minecraft', 'class', 'common', 'client', 'server', 'api', 'impl', 'core', 'mod', 'mods', 'item', 'block', 'fabric', 'forge', 'neoforge', 'mixin', 'spongepowered', 'knot']);
+
+  for (const { modId, stage } of culpritEntries) {
+    const culpritJar = findJarForModId(modId);
+    let relatedJar = '';
+    if (isLinkageErr && (crashInfo.causedByLine || crashInfo.topErrLine)) {
+      const pkgTokens = String(crashInfo.causedByLine || crashInfo.topErrLine)
+        .toLowerCase()
+        .split(/[^a-z0-9_-]+/)
+        .filter((t) => t.length >= 4 && !pkgSkipTokens.has(t));
+      for (const tok of pkgTokens) {
+        const cand = findJarForModId(tok);
+        if (cand && cand !== culpritJar) {
+          relatedJar = cand;
+          break;
+        }
+      }
+    }
+    const targetName = culpritJar || modId;
+    if (isLinkageErr) {
+      causes.push({
+        severity: 'high',
+        title: `💥 Mod "${targetName}" xung đột phiên bản API (${displayErrClass})`,
+        detail: `Mod "${targetName}" gây văng game khi nạp (${stage || 'khởi động'}) vì gọi hàm/lớp không còn khớp${relatedJar ? ` với "${relatedJar}" đang cài` : ''}: ${crashInfo.causedByLine || crashInfo.topErrLine}. Hãy tắt tạm "${targetName}" (hoặc dùng phiên bản mod nền khớp nhau) để vào game ngay!`
+      });
+    } else {
+      causes.push({
+        severity: 'high',
+        title: `💥 Mod "${targetName}" gây lỗi khi khởi tạo (${stage || 'khởi động'})`,
+        detail: `Trình nạp báo lỗi trực tiếp từ Mod "${targetName}"${crashInfo.causedByLine ? `: ${crashInfo.causedByLine}` : (crashInfo.topErrLine ? `: ${crashInfo.topErrLine}` : '')}. Hãy tắt tạm Mod này hoặc thay phiên bản khác.`
+      });
+    }
+    if (culpritJar) {
+      addAction({
+        type: 'disable-mod',
+        reason: 'crash-culprit',
+        fileName: culpritJar,
+        label: `🚫 Tắt ngay Mod gây văng game: ${culpritJar}`
+      });
+    }
+  }
+
+  if (culpritEntries.length === 0 && (numericExit !== 0 || Boolean(crashFilePath)) && isLinkageErr) {
+    causes.push({
+      severity: 'high',
+      title: `💥 Xung đột phiên bản API giữa các Mod (${displayErrClass})`,
+      detail: `Một Mod gọi hàm hoặc lớp không khớp với thư viện đang cài: ${crashInfo.causedByLine || crashInfo.topErrLine}. Hãy xem trích đoạn nhật ký bên dưới để xác định đúng cặp Mod xung đột.`
+    });
+  }
+
   // 5. Check Incompatible Mod Version or Mixin Crash from a specific .jar
   const mentionedJars = new Set();
   const logBadModIdRxs = [
@@ -11014,13 +11128,22 @@ function analyzeMinecraftCrash({ gameDir, instanceDir, mcVersion = '1.21.4', loa
   }
 
   if (causes.length === 0) {
-    causes.push({
-      severity: 'info',
-      title: numericExit !== 0
-        ? `🩺 Game vừa dừng đột ngột (Mã thoát: ${numericExit})`
-        : `✅ Tất cả ${activeMods.length} Mod trong máy đều khớp chuẩn với Minecraft ${mcVersion} (${loaderType.toUpperCase()})!`,
-      detail: 'Bác Sĩ BlockWay đã kiểm tra toàn bộ thư mục mods/ và nhật ký hệ thống — không phát hiện xung đột hay thiếu thư viện nào.'
-    });
+    if (numericExit !== 0 || Boolean(crashFilePath)) {
+      const errDetail = crashInfo.causedByLine || crashInfo.topErrLine;
+      causes.push({
+        severity: 'medium',
+        title: `⚠️ Game vừa dừng đột ngột (Mã thoát: ${numericExit}${crashFilePath ? ` • ${path.basename(crashFilePath)}` : ''})`,
+        detail: errDetail
+          ? `Nhật ký ghi nhận lỗi: ${errDetail}. Hãy mở mục "Xem trích đoạn nhật ký kỹ thuật" bên dưới hoặc bấm "Tạo link chia sẻ log" để kiểm tra chi tiết.`
+          : 'Bác Sĩ chưa xác định chính xác tên tệp .jar gây lỗi từ nhật ký tự động. Hãy mở mục "Xem trích đoạn nhật ký kỹ thuật" bên dưới hoặc bấm "Tạo link chia sẻ log" để xem nguyên nhân chi tiết.'
+      });
+    } else {
+      causes.push({
+        severity: 'info',
+        title: `✅ Tất cả ${activeMods.length} Mod trong máy đều khớp chuẩn với Minecraft ${mcVersion} (${loaderType.toUpperCase()})!`,
+        detail: 'Bác Sĩ BlockWay đã kiểm tra toàn bộ thư mục mods/ và nhật ký hệ thống — không phát hiện xung đột hay thiếu thư viện nào.'
+      });
+    }
   }
 
   const rawLines = (crashReportText || latestLogText || joinedConsole)

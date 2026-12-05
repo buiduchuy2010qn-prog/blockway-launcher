@@ -1382,3 +1382,108 @@ test('20. v42.9.0 PRO Instant Fabric/Java Launch, Safe CDS Policy, ZipSig Mod Ca
   assert.ok(rendererSrc.includes("classList.toggle('has-status-error'"), 'renderer.js must toggle has-status-error class');
   assert.ok(storeFeaturesSrc.includes("heroBtn.querySelector('span')"), 'store-features.js must preserve span inside btnHeroTurboSmooth');
 });
+
+test('21. v42.9.1 PRO Smart Crash Doctor 2.0: Entrypoint/API Mismatch Detection, Signed Exit Codes & Honest Fallback', () => {
+  const Module = require('node:module');
+  const localNm = path.join(REPO_ROOT, 'node_modules');
+  const installedAppNm = path.join(
+    process.env.LOCALAPPDATA || '',
+    'Programs',
+    'aether-craft-launcher',
+    'AetherCraft',
+    'resources',
+    'app',
+    'node_modules'
+  );
+  if (!fs.existsSync(localNm) && installedAppNm && fs.existsSync(installedAppNm)) {
+    process.env.NODE_PATH = process.env.NODE_PATH ? `${process.env.NODE_PATH}${path.delimiter}${installedAppNm}` : installedAppNm;
+    Module._initPaths();
+  }
+  const engine = require('../src/launcher-engine');
+  const AdmZip = require('adm-zip');
+
+  // 21a. Fabric entrypoint + NoSuchMethodError API linkage mismatch detection
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-v4291-crash-'));
+  try {
+    const modsDir = path.join(tmpRoot, 'mods');
+    const crashDir = path.join(tmpRoot, 'crash-reports');
+    fs.mkdirSync(modsDir, { recursive: true });
+    fs.mkdirSync(crashDir, { recursive: true });
+
+    const sdZip = new AdmZip();
+    sdZip.addFile('fabric.mod.json', Buffer.from(JSON.stringify({ schemaVersion: 1, id: 'spanishdelight', version: '1.21.11-1.0.8a', depends: { minecraft: '>=1.21.11' } }), 'utf8'));
+    sdZip.writeZip(path.join(modsDir, 'spanishdelight-1.21.11-1.0.8a.jar'));
+
+    const fdZip = new AdmZip();
+    fdZip.addFile('fabric.mod.json', Buffer.from(JSON.stringify({ schemaVersion: 1, id: 'farmersdelight', version: '1.21.11-3.6.16+refabricated', depends: { minecraft: '1.21.11' } }), 'utf8'));
+    fdZip.writeZip(path.join(modsDir, 'FarmersDelight-1.21.11-3.6.16+refabricated.jar'));
+
+    fs.writeFileSync(
+      path.join(crashDir, 'crash-test.txt'),
+      [
+        '---- Minecraft Crash Report ----',
+        'Description: Initializing game',
+        '',
+        "java.lang.RuntimeException: Could not execute entrypoint stage 'main' due to errors, provided by 'spanishdelight' at 'io.github.macuguita.SpanishDelightRefabricated'!",
+        '\tat net.fabricmc.loader.impl.FabricLoaderImpl.invokeEntrypoints(FabricLoaderImpl.java:416)',
+        "Caused by: java.lang.NoSuchMethodError: 'net.minecraft.class_1293 vectorwing.farmersdelight.common.FoodValues.comfort(int)'",
+        '\tat knot//io.github.macuguita.item.ModConsumableComponents.<clinit>(ModConsumableComponents.java:42)'
+      ].join('\n'),
+      'utf8'
+    );
+
+    const resA = engine.analyzeMinecraftCrash({
+      gameDir: tmpRoot,
+      mcVersion: '1.21.11',
+      loaderType: 'fabric',
+      ramGB: 4,
+      exitCode: 4294967295
+    });
+    assert.equal(resA.exitCode, -1, 'Unsigned Windows 4294967295 must normalize to -1');
+    assert.ok(
+      resA.causes.some((c) => c.severity === 'high' && c.title.includes('spanishdelight') && c.detail.includes('FarmersDelight')),
+      'Crash Doctor must report spanishdelight + FarmersDelight API mismatch as high severity'
+    );
+    assert.ok(
+      resA.actions.some((a) => a.type === 'disable-mod' && a.reason === 'crash-culprit' && a.fileName === 'spanishdelight-1.21.11-1.0.8a.jar'),
+      'Crash Doctor must propose disable-mod crash-culprit action for spanishdelight jar'
+    );
+
+    // 21b. Unclassified crash must NOT claim "không phát hiện xung đột" in green info severity
+    const emptyCrashDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-v4291-unclassified-'));
+    try {
+      fs.mkdirSync(path.join(emptyCrashDir, 'mods'), { recursive: true });
+      const resB = engine.analyzeMinecraftCrash({
+        gameDir: emptyCrashDir,
+        mcVersion: '1.21.11',
+        loaderType: 'fabric',
+        exitCode: 4294967295,
+        recentLogs: 'java.lang.IllegalStateException: Boom during early init'
+      });
+      assert.equal(resB.exitCode, -1);
+      assert.equal(resB.causes[0].severity, 'medium', 'Real crash fallback must be medium severity, never green info');
+      assert.equal(resB.causes[0].detail.includes('không phát hiện xung đột'), false, 'Real crash fallback must not say không phát hiện xung đột');
+      assert.ok(resB.causes[0].detail.includes('IllegalStateException: Boom'), 'Real crash fallback should include extracted exception line');
+
+      // 21c. Healthy manual check (exitCode: 0, no crash report) keeps info status
+      const resC = engine.analyzeMinecraftCrash({
+        gameDir: emptyCrashDir,
+        mcVersion: '1.21.11',
+        loaderType: 'fabric',
+        exitCode: 0
+      });
+      assert.equal(resC.causes[0].severity, 'info', 'Healthy exitCode=0 manual check must stay info');
+    } finally {
+      fs.rmSync(emptyCrashDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  // 21d. store-features.js handles crash-culprit auto-disable and hasTargetedFix + clean modal footer CSS
+  const storeFeaturesSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'store-features.js'), 'utf8');
+  const glassCss = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'horizon-glass.css'), 'utf8');
+  assert.ok(storeFeaturesSrc.includes("act.reason === 'crash-culprit'"), 'executeAutoHealAll must disable crash-culprit mods');
+  assert.ok(storeFeaturesSrc.includes('hasTargetedFix'), 'openCrashDoctorModal must gate auto-heal CTA on hasTargetedFix');
+  assert.ok(glassCss.includes('#crashDoctorModal .crash-modal-foot'), 'horizon-glass.css must style single-row crash modal footer');
+});

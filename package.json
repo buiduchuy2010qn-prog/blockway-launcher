@@ -1,7 +1,7 @@
 {
   "name": "blockway-launcher",
-  "version": "42.9.0",
-  "description": "BlockWay Launcher v42.9.0 PRO — Instant Fabric/Java Launch (Fix 7m AppCDS Hang), Fast Java/Mod Cache & Zero-Overlap Launching Bar • Every World, One Place.",
+  "version": "42.9.1",
+  "description": "BlockWay Launcher v42.9.1 PRO — Smart Crash Doctor 2.0 (Entrypoint & API Linkage Detection), Instant Fabric Launch & Clean UI • Every World, One Place.",
   "homepage": "https://buiduchuy2010qn-prog.github.io/blockway-launcher/",
   "repository": {
     "type": "git",

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob: https:; connect-src 'self' https:; font-src 'self' data:; object-src 'none'; base-uri 'self';" />
-  <title>BlockWay Launcher v42.9.0 PRO — Every World, One Place</title>
+  <title>BlockWay Launcher v42.9.1 PRO — Every World, One Place</title>
   <link rel="icon" href="app-icon.ico" />
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="layout-v33.css" />
@@ -294,7 +294,7 @@
           </div>
           <button class="titlebar-update-btn" id="btnTitlebarCheckUpdate" title="Kiểm tra và cập nhật phiên bản mới từ GitHub">
             <span>BlockWay OTA</span>
-            <strong id="titlebarUpdateVer">v42.9.0</strong>
+            <strong id="titlebarUpdateVer">v42.9.1</strong>
           </button>
           <button class="titlebar-update-btn" id="btnSidebarRustStatus" title="Trạng thái Nhân BlockWay Rust — Bấm để kiểm tra hoặc nâng cấp bản mới từ GitHub">
             <span>🦀 Nhân Rust</span>
@@ -581,11 +581,12 @@
                         <div class="hrw-head">
                           <div class="hrw-title">
                             <span>Nhật ký &amp; Trạng thái Nhân</span>
-                            <small class="hzl-patch-ver-tag">v42.9.0 PRO · Instant Launch</small>
+                            <small class="hzl-patch-ver-tag">v42.9.1 PRO · Smart Crash Doctor</small>
                           </div>
                           <button type="button" class="hrw-view-all" id="btnHomeOpenChangelog">Cài đặt ›</button>
                         </div>
                         <ul class="hzl-patch-list">
+                          <li><strong>v42.9.1 PRO</strong>: nâng cấp <strong>Bác Sĩ Crash 2.0</strong> bắt chuẩn xác lỗi nạp Mod (<code>NoSuchMethodError</code>, xung đột API giữa 2 Mod, entrypoint Fabric/Forge), chuẩn hóa mã thoát <code>-1</code>, tự tắt đúng Mod gây văng 1-Click &amp; dọn gọn chân hộp thoại 1 hàng.</li>
                           <li><strong>v42.9.0 PRO</strong>: mở <strong>Fabric &amp; Java 21+</strong> tức thì (loại bỏ cờ Dynamic AppCDS gây treo 7 phút, dùng đường dẫn nhanh &amp; cache Java/ZIP mod), sửa dứt điểm lỗi đè nút Hero lúc đang mở game, căn đều nút <code>✕ HỦY MỞ</code>, hiện thanh trạng thái trực tiếp &amp; tăng tương phản nút <code>⭐ Sao Đêm</code>.</li>
                           <li><strong>v42.8.0 PRO</strong>: giải nén Java &amp; Rust trên Worker Thread không đơ giao diện, băm tệp streaming bất đồng bộ, bỏ tải ngầm <code>.jar</code> khi lướt Kho Mod, bảo vệ chống tràn RAM (ngắt <code>AlwaysPreTouch</code> khi máy thiếu headroom), giảm tải kính mờ <code>12px</code> &amp; đóng băng toàn bộ hiệu ứng khi đang chơi.</li>
                           <li>Siêu nhẹ &amp; Đa phiên bản: <strong>Full-Version Smooth v5 (1.8.9 → 26.3)</strong> (VBO/FBO, tắt mờ túi đồ, BadOptimizations, G1GC / Generational ZGC), <strong>Ultra-Light Rust</strong> (<code>HeapCompact</code> &amp; <code>mimalloc</code> v3) và <strong>Ngủ Đông 1 FPS</strong> khi chơi.</li>
@@ -1931,7 +1932,7 @@
               </div>
             </div>
             <div class="console-terminal" id="consoleOutput">
-              <div class="log-entry info">[BlockWay Launcher v42.9.0 PRO] Horizon Glass Edition — Sẵn sàng khởi chạy.</div>
+              <div class="log-entry info">[BlockWay Launcher v42.9.1 PRO] Horizon Glass Edition — Sẵn sàng khởi chạy.</div>
             </div>
           </div>
         </section>
@@ -1953,7 +1954,7 @@
                 📦 GitHub Repo
               </button>
               <button class="btn-sync-skin" id="btnCheckUpdate">
-                🔄 Kiểm tra cập nhật (<span id="updateBtnText">v42.9.0</span>)
+                🔄 Kiểm tra cập nhật (<span id="updateBtnText">v42.9.1</span>)
               </button>
             </div>
           </div>
@@ -2232,7 +2233,7 @@
 
     <!-- v40.2: BÁC SĨ CHẨN ĐOÁN & TỰ SỬA LỖI CRASH BẰNG TIẾNG VIỆT -->
     <div class="modal-backdrop hidden" id="crashDoctorModal">
-      <div class="modal-dialog-card" style="max-width:740px;width:95%;max-height:88vh;overflow-y:auto;">
+      <div class="modal-dialog-card" style="max-width:780px;width:95%;max-height:88vh;overflow-y:auto;">
         <div class="modal-head" style="justify-content:space-between;">
           <div style="display:flex;align-items:center;gap:9px;">
             <span class="card-dot emerald"></span>
@@ -2255,12 +2256,12 @@
             <pre id="crashDoctorRawPre"></pre>
           </details>
         </div>
-        <div class="modal-foot" style="justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <div class="modal-foot crash-modal-foot">
           <button class="btn-modal-cancel" id="btnCrashDoctorClose">Đóng</button>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn-sync-skin" id="btnCrashShareLog" title="Tải nhật ký lỗi lên mclo.gs (đã tự che tên máy, IP & mã đăng nhập) rồi copy link để gửi bạn bè / nhóm hỗ trợ">📤 Tạo link chia sẻ log</button>
-            <button class="btn-sync-skin" id="btnCrashOpenModsDir">📂 Mở Thư Mục Mods</button>
-            <button class="btn-modal-agree" id="btnCrashRelaunchNow">🚀 Đã Sửa Xong — Vào Lại Game Ngay</button>
+          <div class="crash-modal-foot-right">
+            <button class="btn-sync-skin" id="btnCrashShareLog" title="Tải nhật ký lỗi lên mclo.gs (đã tự che tên máy, IP & mã đăng nhập) rồi copy link để gửi bạn bè / nhóm hỗ trợ">📤 Chia sẻ log</button>
+            <button class="btn-sync-skin" id="btnCrashOpenModsDir">📂 Mở Mods</button>
+            <button class="btn-modal-agree" id="btnCrashRelaunchNow">🚀 Vào Lại Game Ngay</button>
           </div>
         </div>
       </div>
