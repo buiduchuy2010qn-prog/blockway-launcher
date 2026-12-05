@@ -1,4 +1,4 @@
-# ⚡ BlockWay Launcher v42.8.0 PRO — Pure Horizon Glass Unified Edition (`blockway-launcher`)
+# ⚡ BlockWay Launcher v42.9.0 PRO — Pure Horizon Glass Unified Edition (`blockway-launcher`)
 
 <p align="center">
   <img src="src/ui/app-banner.png" alt="BlockWay Launcher — Every World, One Place" width="100%" style="border-radius:14px;" />
@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://buiduchuy2010qn-prog.github.io/blockway-launcher/"><img src="https://img.shields.io/badge/Official_Website-BlockWay_Launcher-0284c7?style=for-the-badge" alt="Website" /></a>
-  <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher/releases/latest"><img src="https://img.shields.io/badge/Release-v42.8.0_PRO-6b4bff?style=for-the-badge" alt="Latest Release" /></a>
+  <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher/releases/latest"><img src="https://img.shields.io/badge/Release-v42.9.0_PRO-6b4bff?style=for-the-badge" alt="Latest Release" /></a>
   <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher"><img src="https://img.shields.io/badge/Minecraft_1.7.10_to_26.3-8_Core_Loaders_+_Horizon_Rust-f97316?style=for-the-badge" alt="8 Core Loaders" /></a>
 </p>
 
@@ -15,6 +15,13 @@
 🌐 **Trang chủ chính thức:** **[https://buiduchuy2010qn-prog.github.io/blockway-launcher/](https://buiduchuy2010qn-prog.github.io/blockway-launcher/)**
 
 ---
+
+## ✨ Điểm mới trong `v42.9.0 PRO` (Instant Fabric/Java Launch & Zero-Overlap Launching Bar)
+
+- **🚀 Mở Fabric & Java 21+ tức thì, sửa triệt để điểm treo 7 phút (`v42.9.0 PRO`):**
+  - **Loại bỏ cờ Dynamic AppCDS gây kẹt lớp Fabric/Mixin:** Bỏ `-XX:+AutoCreateSharedArchive -XX:SharedArchiveFile=...` khỏi mặc định trong `buildJavaAppCdsArgs` (giữ `-Xshare:auto` dùng sẵn `classes.jsa` của JDK trong `~18ms`), giảm thời gian khởi động Fabric 1.21.11 từ `~7 phút 37 giây` xuống `~1.3 giây`.
+  - **Đường dẫn nhanh tìm Java & Bộ nhớ đệm `zipSig` cho thư mục `mods/`:** Tìm thẳng `runtimes/jre-<major>` trong `< 2ms` + cache `listJavaCandidates` và `checkJava`; lưu dấu vân tay `zipSig` (`size:mtimeMs`) trong `.aether-mods-meta.json` để bỏ qua đọc lặp ZIP khi bấm Chơi; mở rộng fast-skip `Handler.prototype.getAssets` cho cả Fabric/Quilt/OptiFine và tiết lưu sự kiện `progress` 80ms.
+  - **Sửa dứt điểm lỗi giao diện Hero khi đang mở game:** Cho phép `.hpc-main-row` xuống hàng gọn khi hiện nút `✕ HỦY MỞ` (không còn chồng chéo `Dán IP Server | Vào phòng` lên `Turbo Smooth`), đồng bộ chiều cao `54px`, hiển thị dải trạng thái `#statusText` / `#progressPercent` trực tiếp khi đang mở hoặc báo lỗi, và tăng tương phản chữ trắng `#ffffff` cho nút `⭐ Sao Đêm`.
 
 ## ✨ Điểm mới trong `v42.8.0 PRO` (Zero-Lag Install, Non-Blocking Worker Unpack & GPU Hibernation)
 

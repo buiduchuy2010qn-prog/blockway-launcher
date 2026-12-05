@@ -63,14 +63,36 @@ Handler.prototype.checkSum = async function (hash, file) {
   return origCheckSum.call(this, hash, file);
 };
 
+const _verifiedJavaCache = new Set();
+const origCheckJava = Handler.prototype.checkJava;
+Handler.prototype.checkJava = async function (java) {
+  if (fastSkipEnabled && java && java !== 'java') {
+    const key = process.platform === 'win32' ? String(java).toLowerCase() : String(java);
+    if (_verifiedJavaCache.has(key) && fs.existsSync(java)) {
+      return { run: true };
+    }
+    const res = await origCheckJava.call(this, java);
+    if (res && res.run) _verifiedJavaCache.add(key);
+    return res;
+  }
+  return origCheckJava.call(this, java);
+};
+
 const origGetAssets = Handler.prototype.getAssets;
 Handler.prototype.getAssets = async function () {
   if (fastSkipEnabled && this.options?.root && this.options?.version?.number) {
     try {
       const verNum = this.options.version.number;
+      const customId = this.options.version.custom;
       const verJar = path.join(this.options.root, 'versions', verNum, `${verNum}.jar`);
+      const customJar = customId ? path.join(this.options.root, 'versions', customId, `${customId}.jar`) : '';
+      const hasClientJar = fs.existsSync(verJar) || (customJar && fs.existsSync(customJar));
+      const idxDir = path.join(this.options.root, 'assets', 'indexes');
+      const hasAssetIndex =
+        (customId && fs.existsSync(path.join(idxDir, `${customId}.json`))) ||
+        fs.existsSync(path.join(idxDir, `${verNum}.json`));
       const objectsDir = path.join(this.options.root, 'assets', 'objects');
-      if (fs.existsSync(verJar) && fs.existsSync(objectsDir) && fs.readdirSync(objectsDir).length > 20) {
+      if (hasClientJar && hasAssetIndex && fs.existsSync(objectsDir) && fs.readdirSync(objectsDir).length > 20) {
         return [];
       }
     } catch (_) {}
@@ -84,7 +106,7 @@ const httpsKeepAliveAgent = new https.Agent({ keepAlive: true, maxSockets: 8, ke
 function fetchJson(url, redirectsLeft = 6) {
   return new Promise((resolve, reject) => {
     const req = https
-      .get(url, { agent: httpsKeepAliveAgent, timeout: 25000, headers: { 'User-Agent': 'BlockWay-Launcher/42.8.0 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)' } }, (res) => {
+      .get(url, { agent: httpsKeepAliveAgent, timeout: 25000, headers: { 'User-Agent': 'BlockWay-Launcher/42.9.0 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)' } }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
           if (redirectsLeft <= 0) return reject(new Error(`Quá nhiều chuyển hướng HTTP: ${url}`));
@@ -292,6 +314,8 @@ async function ensureJavaRuntime(gameDir, mcVersion, requestedJavaPath, onStatus
   }
 
   if (need) {
+    const bundledExact = findBundledPortableJavaForMajor(gameDir, need);
+    if (bundledExact) return bundledExact;
     const exact = listJavaCandidates(gameDir).find((p) => getJavaMajorVersion(p) === need);
     if (exact) return exact;
     try {
@@ -360,7 +384,41 @@ function getJavaMajorVersion(javaPath) {
   return major;
 }
 
-function listJavaCandidates(customGameDir) {
+const _listJavaCandidatesCache = new Map();
+
+function findBundledPortableJavaForMajor(gameDir, major) {
+  if (!major) return null;
+  const candidateDirs = [];
+  const primaryBase = gameDir || getDefaultGameDir();
+  if (primaryBase) {
+    candidateDirs.push(path.join(primaryBase, 'runtimes', `jre-${major}`));
+    candidateDirs.push(path.join(primaryBase, 'runtime', `jre-${major}`));
+  }
+  const fallbackBase = getDefaultGameDir();
+  if (fallbackBase && fallbackBase !== primaryBase) {
+    candidateDirs.push(path.join(fallbackBase, 'runtimes', `jre-${major}`));
+    candidateDirs.push(path.join(fallbackBase, 'runtime', `jre-${major}`));
+  }
+  for (const dir of candidateDirs) {
+    if (!fs.existsSync(dir)) continue;
+    const hit = findJavawInDir(dir, 2).find((p) => getJavaMajorVersion(p) === major);
+    if (hit) {
+      ensureExecutablePermissionOnUnix(hit);
+      return hit;
+    }
+  }
+  return null;
+}
+
+function listJavaCandidates(customGameDir, { bypassCache = false } = {}) {
+  const cacheKey = String(customGameDir || '');
+  if (!bypassCache) {
+    const cached = _listJavaCandidatesCache.get(cacheKey);
+    if (cached && (Date.now() - cached.ts) < DETECT_JAVA_TTL_MS) {
+      const valid = cached.paths.filter((p) => fs.existsSync(p));
+      if (valid.length === cached.paths.length) return valid.slice();
+    }
+  }
   const roots = getPlatformJavaSearchRoots(customGameDir);
   const seen = new Set();
   const out = [];
@@ -370,6 +428,7 @@ function listJavaCandidates(customGameDir) {
       if (!seen.has(key)) { seen.add(key); out.push(p); }
     }
   }
+  _listJavaCandidatesCache.set(cacheKey, { ts: Date.now(), paths: out.slice() });
   return out;
 }
 
@@ -595,6 +654,8 @@ async function downloadPortableJava(gameDir, major, onStatus) {
   }
   try { fs.unlinkSync(archivePath); } catch (_) {}
   javaMajorCache.clear();
+  _listJavaCandidatesCache.clear();
+  _detectJavaCache.clear();
   const foundBin = findJavawInDir(jreRoot, 4).find((p) => getJavaMajorVersion(p) === major) || null;
   if (foundBin) ensureExecutablePermissionOnUnix(foundBin);
   return foundBin;
@@ -5170,7 +5231,17 @@ async function ensureModsMatchVersion(gameDir, mcVersion, loaderType, onStatus, 
   for (const f of files) {
     const cleanName = f.replace(/\.disabled$/i, '');
     const fullPath = path.join(modsFolder, f);
-    if (meta[cleanName]?.corruptJar || isJarZipCorruptOrEmpty(fullPath)) {
+    let st = null;
+    try { st = fs.statSync(fullPath); } catch (_) {}
+    const zipSig = st && st.isFile() ? `${st.size}:${Math.trunc(st.mtimeMs)}` : '';
+    const skipZipScan = Boolean(
+      st &&
+      st.isFile() &&
+      st.size >= 64 &&
+      meta[cleanName]?.corruptJar === false &&
+      meta[cleanName]?.zipSig === zipSig
+    );
+    if (meta[cleanName]?.corruptJar || (!skipZipScan && isJarZipCorruptOrEmpty(fullPath))) {
       meta[cleanName] = { ...(meta[cleanName] || {}), corruptJar: true };
       metaDirty = true;
       if (!f.toLowerCase().endsWith('.disabled')) {
@@ -5182,6 +5253,10 @@ async function ensureModsMatchVersion(gameDir, mcVersion, loaderType, onStatus, 
         } catch (_) {}
       }
       continue;
+    }
+    if (!skipZipScan && zipSig) {
+      meta[cleanName] = { ...(meta[cleanName] || {}), corruptJar: false, zipSig };
+      metaDirty = true;
     }
     validFiles.push(f);
   }
@@ -7238,9 +7313,23 @@ async function launchMinecraft(config, callbacks = {}) {
     }
   });
 
+  let lastProgTs = 0;
+  let lastProgType = '';
+  let lastProgPct = -1;
   launcher.on('progress', (e) => {
     const pct = e.total > 0 ? Math.min(100, Math.round((e.task / e.total) * 100)) : 0;
-    callbacks.onProgress?.({ type: e.type, task: e.task, total: e.total, percent: pct });
+    const now = Date.now();
+    if (
+      e.type !== lastProgType ||
+      e.task === 0 ||
+      (e.total > 0 && e.task >= e.total) ||
+      (now - lastProgTs >= 80 && pct !== lastProgPct)
+    ) {
+      lastProgTs = now;
+      lastProgType = e.type;
+      lastProgPct = pct;
+      callbacks.onProgress?.({ type: e.type, task: e.task, total: e.total, percent: pct });
+    }
   });
 
   launcher.on('close', (code) => {
@@ -13157,10 +13246,14 @@ function buildGenerationalZgcArgs(javaMajor, cpuCores = os.cpus().length, opts =
   return args;
 }
 
-function buildJavaAppCdsArgs({ rootDir, mcVersion, loaderType = 'vanilla', javaMajor = 0, enabled = true } = {}) {
+function buildJavaAppCdsArgs({ rootDir, mcVersion, loaderType = 'vanilla', javaMajor = 0, enabled = true, allowDynamicArchive = false } = {}) {
   const major = Number(javaMajor);
   if (enabled === false || !Number.isFinite(major) || major < 21 || !rootDir || !mcVersion) {
     return [];
+  }
+  if (allowDynamicArchive !== true) {
+    // Use JDK's pre-built static archive (classes.jsa) in ~18ms; -XX:+AutoCreateSharedArchive stalls Fabric/Mixin classloaders for several minutes.
+    return ['-Xshare:auto'];
   }
   const safeMcVer = String(mcVersion).trim().replace(/[^a-zA-Z0-9._-]/g, '_') || 'unknown';
   const safeLoader = String(loaderType || 'vanilla').trim().toLowerCase().replace(/[^a-zA-Z0-9._-]/g, '_') || 'vanilla';
@@ -17461,6 +17554,7 @@ module.exports = {
   cleanupJavaTempAndTrimRam,
   getDefaultGameDir,
   detectJavaPath,
+  ensureJavaRuntime,
   downloadPortableJava,
   scanExternalLaunchers,
   importFromExternalLauncher,

@@ -9063,9 +9063,16 @@ async function refreshDeepSmoothBadgesUI(customInstanceDir = null) {
 
     const heroBtn = document.getElementById('btnHeroTurboSmooth');
     if (heroBtn) {
-      heroBtn.textContent = st.isOptimized
-        ? `⚡ Turbo Smooth™: ${st.touchedCount || 5} tệp`
-        : (autoOn ? '⚡ Turbo Smooth™ • BẬT' : '⚡ Turbo Smooth™');
+      const lbl = st.isOptimized
+        ? `⚡ Turbo: ${st.touchedCount || 5} tệp`
+        : (autoOn ? '⚡ Turbo • BẬT' : '⚡ Turbo Smooth');
+      let span = heroBtn.querySelector('span');
+      if (!span) {
+        heroBtn.textContent = '';
+        span = document.createElement('span');
+        heroBtn.appendChild(span);
+      }
+      span.textContent = lbl;
       heroBtn.classList.toggle('is-active', Boolean(st.isOptimized || autoOn));
     }
 

@@ -413,17 +413,25 @@ test('10. v42.3.0 PRO Deep Java (Compact Headers + AppCDS + Turbo Smooth v4), dG
 
   const tmpAsciiDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-v423-test-'));
   try {
-    // 10b. Auto AppCDS (.jsa) on Java 25 vs empty on Java 17
+    // 10b. Safe AppCDS policy: Java 21/25 use fast static -Xshare:auto by default; explicit opt-in allows .jsa creation; Java 17 returns empty
     const cds25 = engine.buildJavaAppCdsArgs({
       rootDir: tmpAsciiDir,
       mcVersion: '26.3',
       loaderType: 'fabric',
       javaMajor: 25
     });
-    assert.ok(Array.isArray(cds25) && cds25.length >= 3, 'Java 25 AppCDS args must contain archive flags');
-    assert.equal(cds25[0], '-Xshare:auto');
-    assert.equal(cds25[1], '-XX:+AutoCreateSharedArchive');
-    assert.ok(cds25[cds25.length - 1].endsWith('.jsa'), 'AppCDS SharedArchiveFile flag must end with .jsa');
+    assert.deepEqual(cds25, ['-Xshare:auto'], 'Java 25 default AppCDS args must only pass fast -Xshare:auto');
+    const cds25Dynamic = engine.buildJavaAppCdsArgs({
+      rootDir: tmpAsciiDir,
+      mcVersion: '26.3',
+      loaderType: 'fabric',
+      javaMajor: 25,
+      allowDynamicArchive: true
+    });
+    assert.ok(Array.isArray(cds25Dynamic) && cds25Dynamic.length >= 3, 'Opt-in dynamic AppCDS args must contain archive flags');
+    assert.equal(cds25Dynamic[0], '-Xshare:auto');
+    assert.equal(cds25Dynamic[1], '-XX:+AutoCreateSharedArchive');
+    assert.ok(cds25Dynamic[cds25Dynamic.length - 1].endsWith('.jsa'), 'AppCDS SharedArchiveFile flag must end with .jsa');
     assert.deepEqual(
       engine.buildJavaAppCdsArgs({
         rootDir: tmpAsciiDir,
@@ -1254,4 +1262,123 @@ test('19. v42.8.0 PRO Zero-Lag Install, Non-Blocking Worker Unpack, Metadata Mod
   assert.ok(storeFeaturesSrc.includes('probeOnly: true'));
   assert.ok(glassCss.includes('blur(12px)'));
   assert.ok(glassCss.includes('html.is-gameplay-hibernated'));
+});
+
+test('20. v42.9.0 PRO Instant Fabric/Java Launch, Safe CDS Policy, ZipSig Mod Cache & Zero-Overlap Launching Bar', async () => {
+  const Module = require('node:module');
+  const localNm = path.join(REPO_ROOT, 'node_modules');
+  const installedAppNm = path.join(
+    process.env.LOCALAPPDATA || '',
+    'Programs',
+    'aether-craft-launcher',
+    'AetherCraft',
+    'resources',
+    'app',
+    'node_modules'
+  );
+  if (!fs.existsSync(localNm) && installedAppNm && fs.existsSync(installedAppNm)) {
+    process.env.NODE_PATH = process.env.NODE_PATH ? `${process.env.NODE_PATH}${path.delimiter}${installedAppNm}` : installedAppNm;
+    Module._initPaths();
+  }
+  const engine = require('../src/launcher-engine');
+  const AdmZip = require('adm-zip');
+
+  // 20a. Default AppCDS flags never emit -XX:+AutoCreateSharedArchive for Fabric Java 21 / 25
+  for (const major of [21, 25]) {
+    const args = engine.buildJavaAppCdsArgs({
+      rootDir: os.tmpdir(),
+      mcVersion: major === 25 ? '26.3' : '1.21.11',
+      loaderType: 'fabric',
+      javaMajor: major
+    });
+    assert.deepEqual(args, ['-Xshare:auto'], `Java ${major} Fabric default CDS must stay ['-Xshare:auto']`);
+    assert.equal(args.includes('-XX:+AutoCreateSharedArchive'), false);
+  }
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-v429-test-'));
+  try {
+    // 20b. ensureJavaRuntime bundled fast-path resolves in < 20ms without scanning C:\Program Files
+    const verDir = path.join(tmpRoot, 'versions', '1.21.11');
+    fs.mkdirSync(verDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(verDir, '1.21.11.json'),
+      JSON.stringify({ id: '1.21.11', javaVersion: { majorVersion: 21 } }),
+      'utf8'
+    );
+    const jreHome = path.join(tmpRoot, 'runtimes', 'jre-21', 'jdk-21.0.12-jre');
+    const jreBinDir = path.join(jreHome, 'bin');
+    fs.mkdirSync(jreBinDir, { recursive: true });
+    fs.writeFileSync(path.join(jreHome, 'release'), 'JAVA_VERSION="21.0.12"\n', 'utf8');
+    const mockJavaBin = path.join(jreBinDir, process.platform === 'win32' ? 'javaw.exe' : 'java');
+    fs.writeFileSync(mockJavaBin, 'mock-java-bin', 'utf8');
+
+    const tJava0 = performance.now();
+    const resolvedJava = await engine.ensureJavaRuntime(tmpRoot, '1.21.11', '');
+    const javaMs = performance.now() - tJava0;
+    assert.equal(resolvedJava, mockJavaBin, 'ensureJavaRuntime must resolve bundled jre-21 fast-path');
+    assert.ok(javaMs < 20, `Expected bundled ensureJavaRuntime < 20ms, got ${javaMs.toFixed(2)}ms`);
+
+    // 20c. ensureModsMatchVersion zipSig caching & corrupt jar quarantine
+    const modsDir = path.join(tmpRoot, 'mods');
+    fs.mkdirSync(modsDir, { recursive: true });
+    const goodJarName = 'goodmod-1.0.0-1.21.11.jar';
+    const goodZip = new AdmZip();
+    goodZip.addFile(
+      'fabric.mod.json',
+      Buffer.from(JSON.stringify({ schemaVersion: 1, id: 'goodmod', version: '1.0.0', depends: { minecraft: '~1.21' } }), 'utf8')
+    );
+    goodZip.writeZip(path.join(modsDir, goodJarName));
+    fs.writeFileSync(
+      path.join(modsDir, '.aether-mods-meta.json'),
+      JSON.stringify({
+        [goodJarName]: {
+          metaSchema: 3,
+          inspectedLoaders: ['fabric'],
+          mcDepSpec: '*',
+          modId: 'goodmod',
+          providedIds: ['goodmod'],
+          requiredModIds: [],
+          gameVersions: ['1.21.11'],
+          projectId: 'mockproj',
+          sha1Checked: true
+        }
+      }),
+      'utf8'
+    );
+    const corruptJarName = 'broken-empty.jar';
+    fs.writeFileSync(path.join(modsDir, corruptJarName), 'BAD!', 'utf8');
+
+    await engine.ensureModsMatchVersion(tmpRoot, '1.21.11', 'fabric');
+    const meta1 = JSON.parse(fs.readFileSync(path.join(modsDir, '.aether-mods-meta.json'), 'utf8'));
+    assert.equal(meta1[goodJarName]?.corruptJar, false, 'Valid jar must be marked corruptJar: false');
+    assert.match(String(meta1[goodJarName]?.zipSig || ''), /^\d+:\d+$/, 'Valid jar must record zipSig');
+    assert.equal(fs.existsSync(path.join(modsDir, `${corruptJarName}.disabled`)), true, 'Corrupt jar must be quarantined');
+    assert.equal(meta1[corruptJarName]?.corruptJar, true);
+
+    const tMods2 = performance.now();
+    await engine.ensureModsMatchVersion(tmpRoot, '1.21.11', 'fabric');
+    const modsMs2 = performance.now() - tMods2;
+    assert.ok(modsMs2 < 100, `Expected warm zipSig ensureModsMatchVersion < 100ms, got ${modsMs2.toFixed(2)}ms`);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  // 20d. Hero launching bar CSS overlap fix, 54px cancel button height, live status strip & high-contrast stage active button
+  const glassCss = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'horizon-glass.css'), 'utf8');
+  const rendererSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'renderer.js'), 'utf8');
+  const storeFeaturesSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'store-features.js'), 'utf8');
+
+  assert.equal(
+    /@media\s*\(\s*min-width:\s*1160px\s*\)\s*\{\s*[^}]*\.hpc-main-row\s*\{\s*flex-wrap:\s*nowrap/i.test(glassCss),
+    false,
+    'horizon-glass.css must not force .hpc-main-row flex-wrap: nowrap at >=1160px'
+  );
+  assert.ok(glassCss.includes('#sharedLaunchBarWrap .btn-instant-kill:not(.hidden)'), 'CSS must size btn-instant-kill to 54px');
+  assert.ok(glassCss.includes('height: 54px !important;'), 'btn-instant-kill must match 54px row height');
+  assert.ok(glassCss.includes('#sharedLaunchBarWrap.is-launching .hpc-header'), 'CSS must show live status header while launching');
+  assert.ok(glassCss.includes('.stage-ctrl-btn.active'), 'CSS must style active stage button contrast');
+  assert.ok(glassCss.includes('color: #ffffff !important;'), 'Active stage button must use crisp white text');
+  assert.ok(rendererSrc.includes("classList.add('is-launching')"), 'renderer.js must toggle is-launching class');
+  assert.ok(rendererSrc.includes("classList.toggle('has-status-error'"), 'renderer.js must toggle has-status-error class');
+  assert.ok(storeFeaturesSrc.includes("heroBtn.querySelector('span')"), 'store-features.js must preserve span inside btnHeroTurboSmooth');
 });

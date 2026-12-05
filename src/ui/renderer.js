@@ -1472,6 +1472,7 @@ function syncBoosterCheckboxes() {
 }
 
 function setLaunchUiState(phase, statusMsg) {
+  const wrapEl = document.getElementById('sharedLaunchBarWrap');
   const btnLaunch = document.getElementById('btnLaunch');
   const launchBtnText = document.getElementById('launchBtnText');
   const btnKill = document.getElementById('btnForceKill');
@@ -1483,6 +1484,7 @@ function setLaunchUiState(phase, statusMsg) {
   state.launchPhase = phase;
   if (phase === 'idle') {
     state.isLaunching = false;
+    wrapEl?.classList.remove('is-launching');
     if (state.activeLaunchContext) {
       state.activeLaunchContext = null;
       updateSummaryUI();
@@ -1491,26 +1493,29 @@ function setLaunchUiState(phase, statusMsg) {
       btnLaunch.disabled = false;
       btnLaunch.classList.remove('is-starting', 'is-playing');
     }
-    if (launchBtnText) launchBtnText.textContent = 'CHƠI NGAY';
+    if (launchBtnText) launchBtnText.textContent = 'Chơi ngay';
     if (btnKill) btnKill.classList.add('hidden');
     if (trackEl) trackEl.classList.add('hidden');
     if (pctEl) pctEl.classList.add('hidden');
+    const finalMsg = statusMsg || '🟢 Trạng thái: Sẵn sàng vào game';
+    const isErr = /^(❌|⚠️?|lỗi\b)/i.test(String(finalMsg).trim());
+    wrapEl?.classList.toggle('has-status-error', isErr);
     if (statusEl) {
-      const finalMsg = statusMsg || '🟢 Trạng thái: Sẵn sàng vào game';
       statusEl.textContent = finalMsg;
       statusEl.title = finalMsg;
-      const isErr = /^(❌|⚠️?|lỗi\b)/i.test(String(finalMsg).trim());
       statusEl.classList.toggle('is-error', isErr);
     }
   } else if (phase === 'starting') {
     state.isLaunching = true;
+    wrapEl?.classList.add('is-launching');
+    wrapEl?.classList.remove('has-status-error');
     if (statusEl) statusEl.classList.remove('is-error');
     if (btnLaunch) {
       btnLaunch.disabled = true;
       btnLaunch.classList.add('is-starting');
       btnLaunch.classList.remove('is-playing');
     }
-    if (launchBtnText) launchBtnText.textContent = '⏳ ĐANG MỞ GAME...';
+    if (launchBtnText) launchBtnText.textContent = '⏳ Đang mở...';
     if (btnKill) {
       btnKill.classList.remove('hidden');
       const sp = btnKill.querySelector('span');
@@ -1525,12 +1530,14 @@ function setLaunchUiState(phase, statusMsg) {
     if (statusMsg && statusEl) statusEl.textContent = statusMsg;
   } else if (phase === 'playing') {
     state.isLaunching = true;
+    wrapEl?.classList.add('is-launching');
+    wrapEl?.classList.remove('has-status-error');
     if (btnLaunch) {
       btnLaunch.disabled = true;
       btnLaunch.classList.remove('is-starting');
       btnLaunch.classList.add('is-playing');
     }
-    if (launchBtnText) launchBtnText.textContent = '🎮 ĐANG CHƠI';
+    if (launchBtnText) launchBtnText.textContent = '🎮 Đang chơi';
     if (btnKill) {
       btnKill.classList.remove('hidden');
       const sp = btnKill.querySelector('span');
@@ -1609,7 +1616,7 @@ async function checkAndPromptLauncherUpdate(manualClick = false) {
       }
       if (topUpdVer) {
         topUpdVer.textContent = '⚠ Lỗi mạng';
-        setTimeout(() => (topUpdVer.textContent = `v${res?.currentVersion || '42.8.0'}`), 2000);
+        setTimeout(() => (topUpdVer.textContent = `v${res?.currentVersion || '42.9.0'}`), 2000);
       }
     }
     return;
