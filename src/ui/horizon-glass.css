@@ -72,8 +72,8 @@ html[data-theme="cherry"] {
   --hzl-blur: blur(12px) saturate(135%);
 
   --hzl-ink-1: rgba(255, 255, 255, 0.96);
-  --hzl-ink-2: rgba(255, 255, 255, 0.72);
-  --hzl-ink-3: rgba(255, 255, 255, 0.50);
+  --hzl-ink-2: rgba(255, 255, 255, 0.78);
+  --hzl-ink-3: rgba(255, 255, 255, 0.68);
   --hzl-fill-1: rgba(255, 255, 255, 0.065);
   --hzl-fill-2: rgba(255, 255, 255, 0.125);
   --hzl-fill-3: rgba(255, 255, 255, 0.185);
@@ -83,6 +83,7 @@ html[data-theme="cherry"] {
   --accent: #6b4bff;
   --accent-strong: #5636ec;
   --accent-soft: #b8b4ff;
+  --accent-ink: var(--accent-soft);
   --accent-glow: rgba(107, 75, 255, 0.28);
   --accent-border: rgba(169, 169, 255, 0.42);
   --live-green: #4ade80;
@@ -199,8 +200,8 @@ html[data-theme="sakura"] {
   --hzl-blur: blur(12px) saturate(135%);
 
   --hzl-ink-1: #2a1224;
-  --hzl-ink-2: rgba(58, 24, 48, 0.78);
-  --hzl-ink-3: rgba(88, 38, 72, 0.56);
+  --hzl-ink-2: rgba(58, 24, 48, 0.84);
+  --hzl-ink-3: rgba(88, 38, 72, 0.78);
   --hzl-fill-1: rgba(219, 39, 119, 0.065);
   --hzl-fill-2: rgba(219, 39, 119, 0.125);
   --hzl-fill-3: rgba(219, 39, 119, 0.19);
@@ -210,10 +211,11 @@ html[data-theme="sakura"] {
   --accent: #db2777;
   --accent-strong: #be185d;
   --accent-soft: #be185d;
+  --accent-ink: #9d174d;
   --accent-glow: rgba(219, 39, 119, 0.20);
   --accent-border: rgba(219, 39, 119, 0.30);
-  --live-green: #059669;
-  --warn-amber: #b45309;
+  --live-green: #047857;
+  --warn-amber: #92400e;
   --danger-coral: #dc2626;
 
   --bg-app: transparent;
@@ -251,8 +253,8 @@ html[data-theme="prism"] {
   --hzl-blur: blur(12px) saturate(135%);
 
   --hzl-ink-1: #0f172a;
-  --hzl-ink-2: rgba(15, 23, 42, 0.76);
-  --hzl-ink-3: rgba(30, 41, 59, 0.56);
+  --hzl-ink-2: rgba(15, 23, 42, 0.82);
+  --hzl-ink-3: rgba(30, 41, 59, 0.78);
   --hzl-fill-1: rgba(37, 99, 235, 0.065);
   --hzl-fill-2: rgba(37, 99, 235, 0.125);
   --hzl-fill-3: rgba(37, 99, 235, 0.185);
@@ -262,10 +264,11 @@ html[data-theme="prism"] {
   --accent: #2563eb;
   --accent-strong: #1d4ed8;
   --accent-soft: #1d4ed8;
+  --accent-ink: #1d4ed8;
   --accent-glow: rgba(37, 99, 235, 0.20);
   --accent-border: rgba(37, 99, 235, 0.28);
-  --live-green: #059669;
-  --warn-amber: #b45309;
+  --live-green: #047857;
+  --warn-amber: #92400e;
   --danger-coral: #dc2626;
 
   --bg-app: transparent;
@@ -766,8 +769,8 @@ html:root:root[data-ui-sidebar="rail"] body .sidebar-glass-footer .titlebar-upda
 }
 
 :root:root body .app-shell header.titlebar .hzl-nav-scroll-btn {
-  flex: 0 0 22px !important;
-  width: 22px !important;
+  flex: 0 0 24px !important;
+  width: 24px !important;
   height: 30px !important;
   margin: 0 2px !important;
   padding: 0 !important;
@@ -1082,14 +1085,15 @@ html:root:root[data-theme="prism"] body .app-shell header.titlebar .hzl-top-nav-
   padding: 0 7px !important;
 }
 
-:root:root body .titlebar .titlebar-notif-btn:hover,
-:root:root body .titlebar .hzl-settings-nav-btn.active {
+:root:root body .titlebar .titlebar-notif-btn:hover {
   background: var(--hzl-plate-strong) !important;
 }
 
 :root:root body .titlebar .hzl-settings-nav-btn.active {
-  border-color: var(--accent-border) !important;
-  color: var(--accent-soft) !important;
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: #ffffff !important;
+  box-shadow: 0 0 0 1px var(--accent-border), 0 4px 14px var(--accent-glow) !important;
 }
 
 :root:root body .titlebar .titlebar-controls {
@@ -1417,8 +1421,8 @@ html:root:root[data-theme="prism"] body .hzl-ed-btn.active {
 }
 
 :root:root body .app-shell .home-play-card #btnLaunch .mc-play-sub {
-  font-size: 10.5px !important;
-  color: rgba(255, 255, 255, 0.85) !important;
+  font-size: 11.5px !important;
+  color: #ffffff !important;
   white-space: nowrap !important;
 }
 
@@ -2655,7 +2659,7 @@ html:root:root[data-theme="prism"] body .hmi-install-btn {
 :root:root body .app-shell .card-link-btn:not(.turbo-link-btn):hover {
   background: var(--hzl-fill-2) !important;
   border-color: var(--accent-border) !important;
-  color: var(--accent) !important;
+  color: var(--accent-ink) !important;
 }
 
 /* Home 3D character controls: keep all 3 buttons unclipped inside right rail */
@@ -2681,20 +2685,20 @@ html:root:root[data-theme="prism"] body .hmi-install-btn {
   overflow: visible !important;
 }
 
-/* Play tab version filter pills: natural flex sizing so "Chính thức" never clips or overlaps "Snapshot" */
+/* Play tab version filter pills: single clean equal-width row so Beta never wraps awkwardly */
 :root:root body .app-shell #tab-play .version-selectors-row .vtype-group {
   display: flex !important;
-  flex-wrap: wrap !important;
+  flex-wrap: nowrap !important;
   align-items: center !important;
-  gap: 6px !important;
+  gap: 4px !important;
 }
 :root:root body .app-shell #tab-play .version-selectors-row .vtype-btn {
-  flex: 1 0 auto !important;
+  flex: 1 1 0 !important;
   width: auto !important;
-  min-width: max-content !important;
+  min-width: 0 !important;
   height: 36px !important;
-  padding: 0 11px !important;
-  font-size: 12.2px !important;
+  padding: 0 8px !important;
+  font-size: 11.8px !important;
   line-height: 1.2 !important;
   display: inline-flex !important;
   align-items: center !important;
@@ -2895,7 +2899,7 @@ html.is-gameplay-hibernated #skinViewerCanvas {
 }
 
 :root:root body .app-shell #sharedLaunchBarWrap .hpc-header #progressPercent:not(.hidden) {
-  color: var(--accent) !important;
+  color: var(--accent-ink) !important;
   font-size: 12px !important;
   font-weight: 700 !important;
   flex: 0 0 auto !important;
@@ -2939,4 +2943,210 @@ html.is-gameplay-hibernated #skinViewerCanvas {
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
+}
+
+/* ============================================================================
+   16. v42.9.3 PRO — UI/UX PRO MAX ACCESSIBILITY, CONTRAST & HIERARCHY LAYER
+   ============================================================================ */
+
+/* Monochrome SVG icon alignment */
+.bw-ui-ico {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  vertical-align: -2px;
+  pointer-events: none;
+}
+
+/* Ensure crisp >=4.5:1 text contrast on dark & light translucent glass */
+:root:root body .app-shell .home-controls-2col #ramPresetBar .ram-pill-btn.active,
+:root:root body .app-shell .home-controls-2col #ramPresetBar .ram-auto-btn.active,
+:root:root body .app-shell .home-controls-2col .ram-pill-btn.active,
+:root:root body .app-shell .compat-filter-btn.active,
+:root:root body .app-shell #btnToggleModAllVersions.active,
+:root:root body .app-shell .wt-layer-inline-btn.active,
+:root:root body .app-shell #btnToggleOuterLayer.active,
+:root:root body .app-shell .installed-count-tag,
+:root:root body .app-shell #modTotalCounterBadge,
+:root:root body .app-shell #packsInstCount,
+:root:root body .app-shell #packsTotalBadge,
+:root:root body .app-shell #worldsCountBadge,
+:root:root body .app-shell .qram-val,
+:root:root body .app-shell #ramValueDisplay,
+:root:root body .app-shell #pvpModeStateBadge,
+:root:root body .app-shell .home-controls-2col .loader-pick-card .lpc-title em,
+:root:root body .app-shell #tab-packs .packs-results-meta strong,
+:root:root body .app-shell #tab-packs .ppb-top strong,
+:root:root body .app-shell .cmb-badge,
+:root:root body .app-shell .core-tab-btn.active strong {
+  color: var(--accent-ink) !important;
+}
+
+html:root:root[data-theme="prism"] body .app-shell .home-controls-2col #ramPresetBar .ram-pill-btn.active,
+html:root:root[data-theme="sakura"] body .app-shell .home-controls-2col #ramPresetBar .ram-pill-btn.active,
+html:root:root[data-theme="prism"] body .app-shell .compat-filter-btn.active,
+html:root:root[data-theme="sakura"] body .app-shell .compat-filter-btn.active,
+html:root:root[data-theme="prism"] body .app-shell #btnToggleOuterLayer.active,
+html:root:root[data-theme="sakura"] body .app-shell #btnToggleOuterLayer.active {
+  background: var(--hzl-fill-2) !important;
+  color: var(--accent-ink) !important;
+}
+
+:root:root body .app-shell .acc-mode-btn:not(.active),
+:root:root body .app-shell .pose-btn:not(.active) {
+  color: var(--hzl-ink-2) !important;
+}
+
+:root:root body .app-shell .acc-mode-btn.active {
+  background: var(--accent) !important;
+  border-color: transparent !important;
+  color: #ffffff !important;
+}
+
+:root:root body .app-shell .acc-save-btn {
+  background: #047857 !important;
+  color: #ffffff !important;
+}
+
+:root:root body .titlebar #topNotifBadge {
+  background: #dc2626 !important;
+  color: #ffffff !important;
+  font-size: 10.5px !important;
+  line-height: 1.1 !important;
+}
+
+/* Keyboard Focus Visibility (WCAG 2.2 AA) */
+:root:root body button:focus-visible,
+:root:root body a:focus-visible,
+:root:root body select:focus-visible,
+:root:root body input:not(#globalSearchInput):not(#hzlQuickJoinInput):focus-visible,
+:root:root body textarea:focus-visible,
+:root:root body [role="button"]:focus-visible,
+:root:root body [tabindex="0"]:focus-visible {
+  outline: 2px solid var(--accent-ink) !important;
+  outline-offset: 2px !important;
+}
+
+:root:root body #btnLaunch:focus-visible,
+:root:root body .btn-fps-boost-1click:focus-visible,
+:root:root body .hzl-skin-upload-primary:focus-visible,
+:root:root body .mtype-btn.active:focus-visible,
+:root:root body .vtype-btn.active:focus-visible,
+:root:root body .mqt-chip.active:focus-visible {
+  outline: 2px solid #ffffff !important;
+  outline-offset: 2px !important;
+}
+
+:root:root body .app-shell header.titlebar .titlebar-search-pill:focus-within,
+:root:root body .app-shell .hzl-quick-join-pill:focus-within {
+  border-color: var(--accent-ink) !important;
+  box-shadow: 0 0 0 2px var(--accent-glow) !important;
+}
+
+/* Minimum >=24x24 CSS px click targets (WCAG 2.2 AA) */
+:root:root body .app-shell #btnHomeViewAllWorlds,
+:root:root body .app-shell #btnHomeOpenChangelog,
+:root:root body .app-shell #btnRefreshWorlds,
+:root:root body .app-shell #btnResetUiStudioDefaults,
+:root:root body .app-shell #btnAetherLogout,
+:root:root body .app-shell #btnAetherToggleRename,
+:root:root body .app-shell #btnAetherTogglePass,
+:root:root body .app-shell #btnHomeOptifineHub,
+:root:root body .app-shell #btnTitlebarCheckUpdate,
+:root:root body .app-shell #btnSidebarRustStatus {
+  min-height: 26px !important;
+  min-width: 28px !important;
+  padding-top: 2px !important;
+  padding-bottom: 2px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 5px !important;
+}
+
+/* Gói 2 — 1-Primary-CTA Hierarchy: demote competing purple buttons */
+:root:root body .app-shell #btnInstallFriendSkinSync,
+:root:root body .app-shell #btnTogglePvpClientMode,
+:root:root body .app-shell #tab-play #btnApplySmartRam,
+:root:root body .app-shell #btnApplySmartRam,
+:root:root body .app-shell #tab-settings #btnCheckUpdate,
+:root:root body .app-shell #btnCheckUpdate {
+  background: var(--hzl-fill-1) !important;
+  background-image: none !important;
+  border: 1px solid var(--accent-border) !important;
+  color: var(--accent-ink) !important;
+  box-shadow: none !important;
+}
+
+:root:root body .app-shell #btnInstallFriendSkinSync:hover:not(:disabled),
+:root:root body .app-shell #btnTogglePvpClientMode:hover:not(:disabled),
+:root:root body .app-shell #tab-play #btnApplySmartRam:hover:not(:disabled),
+:root:root body .app-shell #btnApplySmartRam:hover:not(:disabled),
+:root:root body .app-shell #tab-settings #btnCheckUpdate:hover:not(:disabled),
+:root:root body .app-shell #btnCheckUpdate:hover:not(:disabled) {
+  background: var(--hzl-fill-2) !important;
+  border-color: var(--accent-ink) !important;
+}
+
+/* Slimmer translucent sidebar scrollbar */
+:root:root body .app-shell .sidebar .hzl-instances-list::-webkit-scrollbar {
+  width: 4px;
+}
+:root:root body .app-shell .sidebar .hzl-instances-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+:root:root body .app-shell .sidebar .hzl-instances-list::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+}
+
+/* Compact Laptop (1024x700) Responsive Polish */
+@media (max-width: 1160px) {
+  :root:root body .hzl-quick-join-pill {
+    margin-left: 0 !important;
+    max-width: 100% !important;
+  }
+}
+
+@media (max-width: 1140px) {
+  :root:root body .app-shell header.titlebar .titlebar-right-zone {
+    gap: 4px !important;
+  }
+  :root:root body .app-shell header.titlebar #globalSearchInput {
+    width: 54px !important;
+  }
+  :root:root body .app-shell header.titlebar #sidebarProfileCard.hzl-top-profile-pill {
+    max-width: 112px !important;
+  }
+  :root:root body .app-shell header.titlebar .hzl-top-nav-strip .nav-item {
+    padding: 0 5.5px !important;
+    font-size: 11.2px !important;
+  }
+}
+
+:root:root body .app-shell #tab-skin .stage-bottom-controls,
+:root:root body .app-shell #homeRightSkinSlot .stage-bottom-controls {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 5px !important;
+  width: 100% !important;
+}
+
+:root:root body .app-shell #tab-skin .stage-ctrl-btn,
+:root:root body .app-shell #homeRightSkinSlot .stage-ctrl-btn {
+  flex: 1 1 auto !important;
+  min-width: max-content !important;
+  padding: 0 8px !important;
+  overflow: visible !important;
+}
+
+/* Reduced Motion Accessibility */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

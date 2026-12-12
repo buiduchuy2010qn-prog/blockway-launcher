@@ -1,4 +1,4 @@
-# ⚡ BlockWay Launcher v42.9.2 PRO — Pure Horizon Glass Unified Edition (`blockway-launcher`)
+# ⚡ BlockWay Launcher v42.9.3 PRO — Pure Horizon Glass Unified Edition (`blockway-launcher`)
 
 <p align="center">
   <img src="src/ui/app-banner.png" alt="BlockWay Launcher — Every World, One Place" width="100%" style="border-radius:14px;" />
@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://buiduchuy2010qn-prog.github.io/blockway-launcher/"><img src="https://img.shields.io/badge/Official_Website-BlockWay_Launcher-0284c7?style=for-the-badge" alt="Website" /></a>
-  <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher/releases/latest"><img src="https://img.shields.io/badge/Release-v42.9.2_PRO-6b4bff?style=for-the-badge" alt="Latest Release" /></a>
+  <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher/releases/latest"><img src="https://img.shields.io/badge/Release-v42.9.3_PRO-6b4bff?style=for-the-badge" alt="Latest Release" /></a>
   <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher"><img src="https://img.shields.io/badge/Minecraft_1.7.10_to_26.3-8_Core_Loaders_+_Horizon_Rust-f97316?style=for-the-badge" alt="8 Core Loaders" /></a>
 </p>
 
@@ -15,6 +15,15 @@
 🌐 **Trang chủ chính thức:** **[https://buiduchuy2010qn-prog.github.io/blockway-launcher/](https://buiduchuy2010qn-prog.github.io/blockway-launcher/)**
 
 ---
+
+## ✨ Điểm mới trong `v42.9.3 PRO` (UI/UX Pro Max & WCAG AA)
+
+- **🎨 Chuẩn UI/UX Pro Max & Tương phản WCAG AA (Dark Horizon + Light Prism/Sakura):**
+  - Bổ sung biến `--accent-ink` đảm bảo độ tương phản văn bản & huy hiệu (`>= 4.5:1`), tăng độ sáng chữ phụ (`--hzl-ink-2` / `--hzl-ink-3`), làm nổi nút Cài đặt đang chọn, giữ 1 hàng `Chính thức | Snapshot | Beta`, và tránh đụng độ chữ tím trên nút `#topNotifBadge` (`#dc2626`/`#ffffff`) cùng quy chuẩn `1 Primary CTA` trên mỗi màn hình.
+- **♿ Trợ năng bàn phím, IME tiếng Việt & Reduced Motion:**
+  - Thêm `aria-label` đầy đủ cho 20 nút icon và các ô nhập liệu, `role="dialog" aria-modal="true"` trên mọi hộp thoại, `role="status"`/`aria-live` cho thông báo toast, chặn gửi sớm `Enter` khi đang gõ bộ gõ tiếng Việt (`e.isComposing || e.keyCode === 229`), và tạm dừng hoạt ảnh CSS/WebGL 3D khi bật `@media (prefers-reduced-motion: reduce)`.
+- **🧩 Icon SVG đơn sắc & Tối ưu không gian `1024×700`:**
+  - Thay biểu tượng emoji rời rạc bằng hệ SVG nét mảnh `.bw-ui-ico`, đảm bảo kích thước chạm tối thiểu `>= 24×24px`, dọn gọn bố cục sân khấu Nhân vật 3D ở cửa sổ `1024×700`, sửa thuật ngữ `Shared CDS (-Xshare:auto)` và gỡ tệp ảnh trùng `minecraft-logo.png` (`810.9 KB`).
 
 ## ✨ Điểm mới trong `v42.9.2 PRO` (Multi-Provider Skin Sync & Zero-Clone Multiplayer)
 

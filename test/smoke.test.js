@@ -1638,3 +1638,108 @@ test('22. v42.9.2 PRO Multi-Provider Skin Sync (TLauncher), Zero-Clone Multiplay
 
   assert.ok(engineSrc.includes('await ensureCustomSkinLoaderMod(gameDirectory, mcVersion, effectiveLoaderType'), 'launchGame must auto-ensure CustomSkinLoader on modded loaders');
 });
+
+test('23. v42.9.3 PRO UI/UX Pro Max: WCAG AA Contrast, Reduced Motion, Keyboard/IME, ARIA Modals & Monochrome SVGs', () => {
+  const css = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'horizon-glass.css'), 'utf8');
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'index.html'), 'utf8');
+  const rendererSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'renderer.js'), 'utf8');
+  const storeSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'store-features.js'), 'utf8');
+  const glassJs = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'horizon-glass.js'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'main.js'), 'utf8');
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'ota-manifest.json'), 'utf8'));
+
+  // 23a. CSS contrast tokens, reduced-motion, focus rings, single-row filters, 24px+ touch targets & monochrome SVG rules
+  assert.ok(css.includes('--accent-ink: var(--accent-soft);'), 'Dark themes must define high-contrast --accent-ink');
+  assert.ok(css.includes('--accent-ink: #9d174d;'), 'Sakura theme must define AA --accent-ink');
+  assert.ok(css.includes('--accent-ink: #1d4ed8;'), 'Prism theme must define AA --accent-ink');
+  assert.ok(css.includes('@media (prefers-reduced-motion: reduce)'), 'CSS must honor prefers-reduced-motion');
+  assert.ok(css.includes(':focus-visible') && css.includes(':focus-within'), 'CSS must provide keyboard focus-visible and focus-within outlines');
+  assert.ok(/\.hzl-settings-nav-btn\.active[^}]*#ffffff/.test(css), 'Active settings nav button must have solid #ffffff foreground highlight');
+  assert.ok(/#tab-play\s+\.version-selectors-row\s+\.vtype-group[^}]*flex-wrap:\s*nowrap/.test(css), 'Version type selector pills must stay on a single row');
+  assert.ok(/\.hzl-nav-scroll-btn[^}]*width:\s*24px/.test(css), 'Top nav scroll arrows must be >= 24px wide');
+  assert.ok(/\.bw-ui-ico[^}]*width:\s*14px/.test(css), 'Monochrome SVG icon class .bw-ui-ico must size 14px');
+  assert.ok(/#topNotifBadge[^}]*#dc2626/.test(css), 'Top notification badge must use high-contrast red/white pill');
+
+  // 23b. HTML ARIA labels, explicit img dimensions, dialog roles, monochrome SVG icons & copy fixes
+  const iconButtonIds = [
+    'btnThemePicker', 'btnMin', 'btnMax', 'btnClose', 'btnSideAddInstance',
+    'btnQuickPlaySettings', 'btnGoModStore', 'btnHzlOpenMcFolder', 'btnHeroTurboSmooth',
+    'btnExpandSkinStudio', 'btnRefreshRegCaptcha', 'btnRefreshOtpCaptcha', 'btnRefreshWorlds',
+    'btnFontScalePicker', 'btnTopNotifications'
+  ];
+  for (const id of iconButtonIds) {
+    const tagMatch = html.match(new RegExp(`<button\\b[^>]*\\bid="${id}"[^>]*>`, 'i'));
+    assert.ok(tagMatch && /\baria-label="/i.test(tagMatch[0]), `Icon button #${id} must define aria-label`);
+  }
+  const accentBtns = html.match(/<button\b[^>]*class="[^"]*\baccent-dot-btn\b[^"]*"[^>]*data-accent-pick="#[^"]+"[^>]*>/gi) || [];
+  assert.equal(accentBtns.length, 6, 'Must have 6 accent color dot buttons');
+  for (const tag of accentBtns) {
+    assert.ok(/\baria-label="/i.test(tag), 'Every accent color dot button must have aria-label');
+  }
+  const settingsBtnMatch = html.match(/<button\b[^>]*class="[^"]*\bhzl-settings-nav-btn\b[^"]*"[^>]*>/i);
+  assert.ok(settingsBtnMatch && /\baria-label="/i.test(settingsBtnMatch[0]), 'Sidebar settings button must have aria-label');
+  assert.ok(/<label[^>]*\bfor="usernameInput"/i.test(html), 'Offline username input must be associated via label[for="usernameInput"]');
+
+  const imgTags = html.match(/<img\b[^>]*>/gi) || [];
+  assert.ok(imgTags.length >= 20, 'Expected >= 20 <img> tags in index.html');
+  for (const imgTag of imgTags) {
+    assert.ok(/\bwidth="/i.test(imgTag) && /\bheight="/i.test(imgTag), `<img> missing width/height: ${imgTag}`);
+  }
+
+  assert.equal(html.includes('Auto AppCDS'), false, 'Stale Auto AppCDS copy must be removed from index.html');
+  assert.ok(html.includes('Shared CDS (<code>-Xshare:auto</code>)'), 'Accurate Shared CDS (-Xshare:auto) label must be present');
+  assert.ok(
+    /(?:id="topNotifBadge"[^>]*class="[^"]*\bhidden\b|class="[^"]*\bhidden\b[^"]*"[^>]*id="topNotifBadge")/i.test(html),
+    '#topNotifBadge must start hidden'
+  );
+
+  for (const modalId of [
+    'userConfirmModal',
+    'packHubModal',
+    'crashDoctorModal',
+    'screenshotsGalleryModal',
+    'launcherMigrateModal',
+    'deepSmoothStudioModal',
+    'localServerStudioModal',
+    'visualBoostStudioModal'
+  ]) {
+    const start = html.indexOf(`id="${modalId}"`);
+    assert.ok(start !== -1, `Missing #${modalId}`);
+    const chunk = html.slice(start, start + 350);
+    assert.ok(/\brole="dialog"/i.test(chunk) && /\baria-modal="true"/i.test(chunk), `#${modalId} card must declare role="dialog" and aria-modal="true"`);
+  }
+  const svgIcons = html.match(/<svg\b[^>]*class="[^"]*\bbw-ui-ico\b[^"]*"/gi) || [];
+  assert.ok(svgIcons.length >= 15, `Expected >= 15 monochrome .bw-ui-ico SVGs, found ${svgIcons.length}`);
+
+  // 23c. JS reduced motion, accessible toast, IME Enter guards, SVG label preservation & trailing dash fix
+  assert.ok(rendererSrc.includes("matchMedia?.('(prefers-reduced-motion: reduce)')"), 'init3DSkinViewer must respect prefers-reduced-motion');
+  assert.ok(rendererSrc.includes("toast.setAttribute('aria-live'") && rendererSrc.includes("toast.setAttribute('aria-atomic', 'true')"), 'Toasts must declare aria-live/aria-atomic');
+  assert.ok(rendererSrc.includes('function setBtnControlLabel('), 'renderer.js must use setBtnControlLabel helper to preserve SVG icons');
+  assert.ok(rendererSrc.includes('e.isComposing || e.keyCode === 229'), 'renderer.js must guard Enter keydowns against Vietnamese IME composition');
+  assert.ok(storeSrc.includes('e.isComposing || e.keyCode === 229'), 'store-features.js must guard Enter keydowns against Vietnamese IME composition');
+  assert.ok(glassJs.includes('e.isComposing || e.keyCode === 229'), 'horizon-glass.js must guard Enter keydowns against Vietnamese IME composition');
+  assert.ok(storeSrc.includes('btnFriendSkin.innerHTML = origHtml'), 'Friend Skin Sync button must restore SVG markup cleanly');
+  assert.ok(storeSrc.includes("${parts.length ? ` — ${parts.map((p) => escapeHtml(p)).join(' • ')}` : ''}"), 'Modpack meta subtitle must omit trailing em-dash when empty');
+
+  // 23d. Duplicate PNG removal, version bump & LF line endings
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'src', 'ui', 'minecraft-logo.png')), false, 'Duplicate src/ui/minecraft-logo.png must be deleted');
+  assert.equal(mainSrc.includes('src/ui/minecraft-logo.png'), false, 'CRITICAL_OTA_UI_FILES must not reference deleted minecraft-logo.png');
+  assert.equal(Boolean(manifest.files['src/ui/minecraft-logo.png']), false, 'ota-manifest.json must not include deleted minecraft-logo.png');
+  assert.equal(pkg.version, '42.9.3', 'package.json must be bumped to 42.9.3');
+  assert.equal(manifest.version, '42.9.3', 'ota-manifest.json must be bumped to 42.9.3');
+
+  for (const rel of [
+    'src/ui/horizon-glass.css',
+    'src/ui/index.html',
+    'src/ui/renderer.js',
+    'src/ui/store-features.js',
+    'src/ui/horizon-glass.js',
+    'src/main.js',
+    'ota-manifest.json'
+  ]) {
+    const raw = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    assert.equal(raw.includes('\r\n'), false, `${rel} must use pure LF line endings`);
+  }
+});
+

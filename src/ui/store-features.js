@@ -3357,7 +3357,7 @@ async function runPackSearch(reset = true) {
     };
     const parts = Object.entries(totals).map(([k, v]) => `${packSourceMeta(k).label}: ${fmtSourceTotal(v)}`);
     const sum = Object.values(totals).reduce((a, b) => a + (typeof b === 'number' ? b : 0), 0);
-    if (meta) meta.innerHTML = `🔎 Đang hiển thị <strong>${packHub.items.length}</strong>${sum > packHub.items.length ? ` / <strong>${packFmtNum(sum)}+</strong>` : ''} gói${packHub.query ? ` cho “${escapeHtml(packHub.query)}”` : ' đề xuất'} — ${parts.map((p) => escapeHtml(p)).join(' • ')}`;
+    if (meta) meta.innerHTML = `🔎 Đang hiển thị <strong>${packHub.items.length}</strong>${sum > packHub.items.length ? ` / <strong>${packFmtNum(sum)}+</strong>` : ''} gói${packHub.query ? ` cho “${escapeHtml(packHub.query)}”` : ' đề xuất'}${parts.length ? ` — ${parts.map((p) => escapeHtml(p)).join(' • ')}` : ''}`;
     const badge = document.getElementById('packsTotalBadge');
     if (badge && !packHub.query && !packHub.mc && !packHub.loader && packHub.source === 'all' && packHub.kind === 'modpack' && sum > 40000) badge.textContent = `${packFmtNum(sum)}+ Gói`;
 
@@ -4234,7 +4234,7 @@ function initPackHubUI() {
   });
   const input = document.getElementById('packsSearchInput');
   const doSearch = () => { packHub.query = (input?.value || '').trim(); document.querySelectorAll('#packsQuickCats [data-pq]').forEach((x) => x.classList.toggle('active', x.dataset.pq === packHub.query)); runPackSearch(true); };
-  if (input) input.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
+  if (input) input.addEventListener('keydown', (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === 'Enter') doSearch(); });
   const btnS = document.getElementById('btnPacksSearch');
   if (btnS) btnS.onclick = doSearch;
   document.querySelectorAll('#packsQuickCats [data-pq]').forEach((chip) => {
@@ -4858,7 +4858,7 @@ function initCoopHubUI() {
   if (btnJoin) btnJoin.onclick = () => joinCoopRoomByCode();
 
   const codeInp = document.getElementById('coopJoinCodeInput') || document.getElementById('coopRoomCodeInput');
-  if (codeInp) codeInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') joinCoopRoomByCode(); });
+  if (codeInp) codeInp.addEventListener('keydown', (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === 'Enter') joinCoopRoomByCode(); });
 
   const btnCreateRoom = document.getElementById('btnCoopCreateRoomModal');
   if (btnCreateRoom) btnCreateRoom.onclick = openCreateCoopRoomModal;
@@ -8017,6 +8017,7 @@ function initV406FeaturesUI() {
   if (btnWsSearch) btnWsSearch.onclick = () => loadWorldStoreUI(true);
   if (inpWsSearch) {
     inpWsSearch.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') loadWorldStoreUI(true);
     });
   }
@@ -8796,6 +8797,7 @@ function initV407FeaturesUI() {
   if (btnSkinSearch) btnSkinSearch.onclick = () => loadOnlineSkinHubUI(true);
   if (inpSkinSearch) {
     inpSkinSearch.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') loadOnlineSkinHubUI(true);
     });
   }
@@ -8825,7 +8827,7 @@ function initV407FeaturesUI() {
           await window.selectMcVersionAndCore(state.selectedVersion || '1.21.4', 'fabric');
         }
       }
-      const orig = btnFriendSkin.textContent;
+      const origHtml = btnFriendSkin.innerHTML;
       btnFriendSkin.disabled = true;
       btnFriendSkin.textContent = '⏳ Đang cài CustomSkinLoader + Lớp Áo 3D + Capes...';
       try {
@@ -8854,7 +8856,7 @@ function initV407FeaturesUI() {
         showAetherNotification(`⚠️ ${err.message}`, 'error', 4500);
       } finally {
         btnFriendSkin.disabled = false;
-        btnFriendSkin.textContent = orig;
+        btnFriendSkin.innerHTML = origHtml;
       }
     };
   }
@@ -9817,6 +9819,7 @@ function initV412PowerSuiteUI() {
   };
   document.getElementById('btnLsSendCmd')?.addEventListener('click', sendCustomServerCmd);
   document.getElementById('lsCustomCmdInput')?.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') sendCustomServerCmd();
   });
   document.getElementById('btnLsClearConsole')?.addEventListener('click', () => {

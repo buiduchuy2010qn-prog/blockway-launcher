@@ -1818,7 +1818,6 @@ ipcMain.handle('updater:install-now', async (_e, downloadUrl, latestVersion) => 
         'src/ui/skinview3d.bundle.js',
         'src/ui/renderer.js',
         'src/ui/store-features.js',
-        'src/ui/minecraft-logo.png',
         'src/ui/app-banner.png',
         'src/ui/app-banner-hero.png',
         'src/ui/app-logo.png',

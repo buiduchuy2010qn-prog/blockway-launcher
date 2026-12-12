@@ -106,7 +106,7 @@ const httpsKeepAliveAgent = new https.Agent({ keepAlive: true, maxSockets: 8, ke
 function fetchJson(url, redirectsLeft = 6) {
   return new Promise((resolve, reject) => {
     const req = https
-      .get(url, { agent: httpsKeepAliveAgent, timeout: 25000, headers: { 'User-Agent': 'BlockWay-Launcher/42.9.2 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)' } }, (res) => {
+      .get(url, { agent: httpsKeepAliveAgent, timeout: 25000, headers: { 'User-Agent': 'BlockWay-Launcher/42.9.3 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)' } }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
           if (redirectsLeft <= 0) return reject(new Error(`Quá nhiều chuyển hướng HTTP: ${url}`));
@@ -13729,7 +13729,7 @@ function fetchBufferHttps(url, timeoutMs = 12000, redirectsLeft = 6, allowedHost
     if (Array.isArray(allowedHosts) && !allowedHosts.some((h) => parsedUrl.hostname === h || parsedUrl.hostname.endsWith(`.${h}`))) {
       return reject(new Error('Nguồn chuyển hướng không nằm trong danh sách máy chủ cho phép.'));
     }
-    const req = https.get(safeUrl, { headers: { 'User-Agent': 'BlockWay-Launcher/42.9.2' }, timeout: timeoutMs }, (res) => {
+    const req = https.get(safeUrl, { headers: { 'User-Agent': 'BlockWay-Launcher/42.9.3' }, timeout: timeoutMs }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
         if (redirectsLeft <= 0) return reject(new Error('Quá nhiều chuyển hướng khi tải Skin.'));
@@ -13993,7 +13993,7 @@ function fetchJsonShort(url, timeoutMs = 4500, redirectsLeft = 4) {
     const req = https.get(parsed.toString(), {
       agent: httpsKeepAliveAgent,
       timeout: timeoutMs,
-      headers: { 'User-Agent': 'BlockWay-Launcher/42.9.2' }
+      headers: { 'User-Agent': 'BlockWay-Launcher/42.9.3' }
     }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
         res.resume();

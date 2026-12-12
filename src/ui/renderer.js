@@ -18,6 +18,13 @@ function sanitizeCssBgUrl(rawUrl) {
   return 'app-banner-hero.png';
 }
 
+function setBtnControlLabel(el, text) {
+  if (!el) return;
+  const lbl = el.querySelector('.bw-btn-lbl');
+  if (lbl) lbl.textContent = text;
+  else el.textContent = text;
+}
+
 const DEFAULT_FEATURED_SERVERS = [
   // 🇻🇳 MÁY CHỦ VIỆT NAM NỔI BẬT (OFFLINE / LOCAL & MICROSOFT)
   { name: 'KingMC Network (Việt Nam • BoxPvP / Skyblock)', ip: 'play.kingmc.vn', cat: 'vn' },
@@ -95,7 +102,8 @@ function syncAutoBackupAndDiscordUI() {
   const btnAuto = document.getElementById('btnToggleAutoBackupWorlds');
   if (btnAuto) {
     btnAuto.classList.toggle('is-ok', autoOn);
-    btnAuto.textContent = autoOn ? '🛡️ Tự sao lưu: BẬT' : '🛡️ Tự sao lưu: TẮT';
+    const hasSvg = Boolean(btnAuto.querySelector('.bw-btn-lbl'));
+    setBtnControlLabel(btnAuto, hasSvg ? (autoOn ? 'Tự sao lưu: BẬT' : 'Tự sao lưu: TẮT') : (autoOn ? '🛡️ Tự sao lưu: BẬT' : '🛡️ Tự sao lưu: TẮT'));
   }
   const chkDisc = document.getElementById('discordRpcCheck');
   if (chkDisc) chkDisc.checked = discOn;
@@ -365,16 +373,22 @@ function init3DSkinViewer() {
   skinViewer.camera.position.set(-14, 11, 42);
   skinViewer.zoom = 0.86;
   skinViewer.adjustCameraDistance();
+  const reducedMotionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  const prefersReducedMotion = () => Boolean(reducedMotionQuery?.matches);
   skinViewer.autoRotate = false;
   skinViewer.autoRotateSpeed = 0.45;
   skinViewer.animation = new window.skinview3d.WalkingAnimation();
   skinViewer.animation.speed = 0.85;
+  if (prefersReducedMotion()) {
+    skinViewer.animation.paused = true;
+    skinViewer.render();
+  }
   const setupBatterySkinPause = (batt) => {
     const applyState = () => {
       if (!skinViewer?.animation) return;
       const hovered = canvas.matches(':hover');
       const onBattery = batt ? !batt.charging : false;
-      skinViewer.animation.paused = onBattery && !hovered;
+      skinViewer.animation.paused = prefersReducedMotion() || (onBattery && !hovered);
       skinViewer.render();
     };
     applyState();
@@ -1043,6 +1057,9 @@ function showAetherNotification(message, type = 'success', durationMs = 4500) {
 
   const toast = document.createElement('div');
   toast.className = `aether-toast-popup ${type}`;
+  toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  toast.setAttribute('aria-live', type === 'error' ? 'assertive' : 'polite');
+  toast.setAttribute('aria-atomic', 'true');
   const toastSp = document.createElement('span');
   toastSp.textContent = String(message);
   toast.appendChild(toastSp);
@@ -1620,7 +1637,7 @@ async function checkAndPromptLauncherUpdate(manualClick = false) {
       }
       if (topUpdVer) {
         topUpdVer.textContent = '⚠ Lỗi mạng';
-        setTimeout(() => (topUpdVer.textContent = `v${res?.currentVersion || '42.9.2'}`), 2000);
+        setTimeout(() => (topUpdVer.textContent = `v${res?.currentVersion || '42.9.3'}`), 2000);
       }
     }
     return;
@@ -2210,6 +2227,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       toggleSidebarProfilePopover();
     };
     sbProf.onkeydown = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         toggleSidebarProfilePopover();
@@ -2285,7 +2303,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       showAetherNotification(`✓ Đã thêm & chuyển sang nhân vật Offline "${val}"!`, 'success', 3000);
     };
     if (btnQuickOffAdd) btnQuickOffAdd.onclick = submitQuickOffline;
-    if (quickOffInp) quickOffInp.onkeydown = (e) => { if (e.key === 'Enter') submitQuickOffline(); };
+    if (quickOffInp) quickOffInp.onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === 'Enter') submitQuickOffline(); };
   }
 
   const btnGoAcc = document.getElementById('btnGoAccountManager');
@@ -2316,7 +2334,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       realNameInput.value = homeQuickName.value;
       realNameInput.dispatchEvent(new Event('input'));
     };
-    homeQuickName.onkeydown = (e) => { if (e.key === 'Enter') document.getElementById('btnHomeSaveName')?.click(); };
+    homeQuickName.onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === 'Enter') document.getElementById('btnHomeSaveName')?.click(); };
   }
   const btnHomeSaveName = document.getElementById('btnHomeSaveName');
   if (btnHomeSaveName) {
@@ -2351,6 +2369,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   const globalSearch = document.getElementById('globalSearchInput');
   if (globalSearch) {
     globalSearch.onkeydown = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') {
         const q = globalSearch.value.trim();
         if (!q) return;
@@ -2574,9 +2593,9 @@ window.addEventListener('DOMContentLoaded', async () => {
   const stageWrapEl = document.getElementById('webglStageWrap');
   if (btnStageFx && stageWrapEl) {
     const modes = [
-      { id: 'stars', cls: 'stage-bg-stars', label: '✨ Sao Đêm' },
-      { id: 'aurora', cls: 'stage-bg-aurora', label: '🌈 Cực Quang' },
-      { id: 'daylight', cls: 'stage-bg-daylight', label: '☀️ Ban Ngày' }
+      { id: 'stars', cls: 'stage-bg-stars', label: 'Sao Đêm' },
+      { id: 'aurora', cls: 'stage-bg-aurora', label: 'Cực Quang' },
+      { id: 'daylight', cls: 'stage-bg-daylight', label: 'Ban Ngày' }
     ];
     btnStageFx.onclick = () => {
       const idx = modes.findIndex((m) => m.id === (state.stageBgMode || 'stars'));
@@ -2584,14 +2603,15 @@ window.addEventListener('DOMContentLoaded', async () => {
       state.stageBgMode = next.id;
       stageWrapEl.classList.remove('stage-bg-stars', 'stage-bg-aurora', 'stage-bg-daylight');
       stageWrapEl.classList.add(next.cls);
-      btnStageFx.textContent = next.label;
+      setBtnControlLabel(btnStageFx, next.label);
     };
   }
   const btnOuter = document.getElementById('btnToggleOuterLayer');
   if (btnOuter) {
     btnOuter.onclick = () => {
       state.outerLayerVisible = !state.outerLayerVisible;
-      btnOuter.classList.toggle('active', state.outerLayerVisible); btnOuter.textContent = state.outerLayerVisible ? 'Lớp Áo 3D: BẬT' : 'Lớp Áo 3D: TẮT';
+      btnOuter.classList.toggle('active', state.outerLayerVisible);
+      setBtnControlLabel(btnOuter, state.outerLayerVisible ? 'Lớp Áo 3D: BẬT' : 'Lớp Áo 3D: TẮT');
       if (skinViewer?.playerObject?.skin) {
         skinViewer.playerObject.skin.setOuterLayerVisible(state.outerLayerVisible);
         skinViewer.render();
@@ -2953,7 +2973,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     };
   });
   document.getElementById('btnSearchModrinth').onclick = () => loadModrinthStore(false);
-  document.getElementById('modSearchInput').onkeydown = (e) => { if (e.key === 'Enter') loadModrinthStore(false); };
+  document.getElementById('modSearchInput').onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === 'Enter') loadModrinthStore(false); };
   document.getElementById('modSearchInput').oninput = () => {
     if (state.activeModStoreType === 'installed' && typeof renderLocalAddonsManager === 'function') {
       renderLocalAddonsManager();
