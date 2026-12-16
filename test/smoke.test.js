@@ -2201,6 +2201,11 @@ test('25. v42.9.4 PRO Abortable Mid-Download Cancel, Forge/NeoForge Mock HTTP Lo
       res.writeHead(200, { 'Content-Type': 'application/java-archive', 'Content-Length': String(goodZipBuf.length) });
       return res.end(goodZipBuf);
     }
+    if (req.url === '/html-asset') {
+      const html = Buffer.from('<!DOCTYPE html><html><body>Cloudflare 502</body></html>', 'utf8');
+      res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Length': String(html.length) });
+      return res.end(html);
+    }
     if (req.url === '/installer-404.jar') {
       res.writeHead(404);
       return res.end('Not found');
@@ -2361,6 +2366,99 @@ test('25. v42.9.4 PRO Abortable Mid-Download Cancel, Forge/NeoForge Mock HTTP Lo
     const relaunchJar = path.join(tmpDir, 'relaunch-ok.jar');
     await engine.downloadFile(`${baseUrl}/good-jar`, relaunchJar);
     assert.equal(engine.isQuickFileNotCorrupt(relaunchJar), true, 'Fresh download immediately after Cancel must succeed cleanly');
+
+    // 25a-5. Late-spawn cancel right as launcher.launch returns a live child process must kill it (zero orphan JVM leak!)
+    const { spawn } = require('node:child_process');
+    const origClientLaunch = Client.prototype.launch;
+    let lateSpawnedPid = 0;
+    let lateCancelled = false;
+    Client.prototype.launch = async function () {
+      const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {
+        windowsHide: true,
+        detached: true,
+        stdio: 'ignore'
+      });
+      lateSpawnedPid = child.pid;
+      lateCancelled = true;
+      engine.forceKillMinecraft({ onlyTracked: true, markManual: true });
+      return child;
+    };
+    try {
+      await assert.rejects(
+        () => engine.launchMinecraft({
+          authMode: 'offline',
+          username: 'LateCancelTester',
+          mcVersion: '1.21.11',
+          loaderType: 'vanilla',
+          ramGB: 2,
+          javaPath: mockJavaBin,
+          gameDir: cancelMcRoot,
+          smartRamCoach: false,
+          deepSmoothEngine: false,
+          gentleSmoothMode: false,
+          crackSkinSync: false
+        }, {
+          isCancelled: () => lateCancelled
+        }),
+        (err) => err && err.code === 'LAUNCH_CANCELLED',
+        'Late-spawn cancel must reject with LAUNCH_CANCELLED'
+      );
+    } finally {
+      Client.prototype.launch = origClientLaunch;
+    }
+    await new Promise((r) => setTimeout(r, 150));
+    let lateStillAlive = false;
+    try {
+      if (lateSpawnedPid > 0) {
+        process.kill(lateSpawnedPid, 0);
+        lateStillAlive = true;
+      }
+    } catch (_) {}
+    if (lateStillAlive) {
+      try { process.kill(lateSpawnedPid, 'SIGKILL'); } catch (_) {}
+    }
+    assert.equal(lateStillAlive, false, 'Late-spawned process must be terminated on Cancel with zero orphan leak');
+
+    // 25a-6. extractArchiveOffThread must honor AbortSignal (aborted signal rejects cleanly & extracts 0 files)
+    const abortZipPath = path.join(tmpDir, 'abort-extract.zip');
+    fs.writeFileSync(abortZipPath, bigInstallerBuf);
+    const abortExtractOut = path.join(tmpDir, 'abort-extract-out');
+    const extractCtrl = new AbortController();
+    extractCtrl.abort();
+    await assert.rejects(
+      () => engine.extractArchiveOffThread(abortZipPath, abortExtractOut, { signal: extractCtrl.signal }),
+      (err) => err && (err.code === 'LAUNCH_CANCELLED' || err.name === 'AbortError'),
+      'extractArchiveOffThread must reject immediately when signal is aborted'
+    );
+    assert.equal(fs.existsSync(path.join(abortExtractOut, 'payload.bin')), false, 'Aborted extraction must not unpack files');
+
+    // 25a-7. Extensionless asset downloads must also reject HTTP 200 HTML error pages before atomic commit
+    const htmlAssetDest = path.join(tmpDir, 'aabbccdd11223344');
+    await assert.rejects(
+      () => engine.downloadFile(`${baseUrl}/html-asset`, htmlAssetDest),
+      /integrity/i,
+      'downloadFile must reject HTML error page saved to extensionless asset object'
+    );
+    assert.equal(fs.existsSync(htmlAssetDest), false, 'HTML error page must never be committed to extensionless asset path');
+
+    // 25a-8. downloadVerified must abort mid-stream promptly and leave zero .part files
+    const dvCtrl = new AbortController();
+    const dvDest = path.join(tmpDir, 'dv-aborted.bin');
+    const tDv0 = performance.now();
+    const dvPromise = engine.downloadVerified([`${baseUrl}/slow-jar`], dvDest, {}, 1, { signal: dvCtrl.signal });
+    setTimeout(() => dvCtrl.abort(), 60);
+    await assert.rejects(
+      () => dvPromise,
+      (err) => err && (err.code === 'LAUNCH_CANCELLED' || err.name === 'AbortError'),
+      'downloadVerified must reject promptly on AbortSignal'
+    );
+    assert.ok((performance.now() - tDv0) < 2000, 'downloadVerified abort must finish promptly');
+    assert.equal(fs.existsSync(dvDest), false, 'Aborted downloadVerified must not commit destination file');
+    assert.equal(
+      fs.readdirSync(tmpDir).some((f) => f.startsWith('dv-aborted.bin.part')),
+      false,
+      'Aborted downloadVerified must clean up unique .part file'
+    );
 
     // 25b. Forge & NeoForge mock HTTP download + getForgedWrapped + downloadToDirectory + installLegacyForgeFromInstaller
     const installerDest = path.join(tmpDir, 'dl-first-installer.jar');
@@ -2540,12 +2638,14 @@ test('25. v42.9.4 PRO Abortable Mid-Download Cancel, Forge/NeoForge Mock HTTP Lo
   assert.ok(rendererSrc.includes("res?.currentVersion || '42.9.4'"), 'src/ui/renderer.js fallback must be 42.9.4');
   assert.ok(mainSrc.includes('BlockWay-Launcher/42.9.4') && mainSrc.includes('BlockWay-Updater/42.9.4'), 'src/main.js User-Agents must be 42.9.4');
   assert.ok(engineSrc.includes('BlockWay-Launcher/42.9.4'), 'src/launcher-engine.js User-Agents must be 42.9.4');
+  assert.equal(/BlockWay-Launcher\/(40\.0|41\.6)\b/.test(engineSrc), false, 'src/launcher-engine.js must not retain stale 40.0/41.6 User-Agent strings');
   assert.ok(readme.includes('BlockWay Launcher v42.9.4 PRO') && readme.includes('## ✨ Điểm mới trong `v42.9.4 PRO`'), 'README.md must document v42.9.4 PRO');
   assert.ok(docsHtml.includes('BlockWay Launcher v42.9.4 PRO'), 'docs/index.html must reflect v42.9.4 PRO');
 
-  // Crash Doctor individual vs 1-Click deduplication & honest checkedOnlyNoOp status
+  // Crash Doctor individual vs 1-Click deduplication, busy lock & honest checkedOnlyNoOp status
   assert.ok(storeSrc.includes('const priorAppliedFixNotes = [];'), 'Crash Doctor must track priorAppliedFixNotes across retries & individual fixes');
   assert.ok(storeSrc.includes('recordCompletedFix(fixKey,'), 'Individual crash fix handlers must record completed actions in completedFixKeys');
+  assert.ok(storeSrc.includes('pushDoctorBusy()') && storeSrc.includes('popDoctorBusy()'), 'Crash Doctor must serialize individual & 1-Click clicks via busy lock');
   assert.equal(
     /if\s*\(checkedOnlyNoOp\)\s*\{[\s\S]{0,600}setDoctorStatus\([^;]*,\s*true\)/.test(storeSrc),
     false,
@@ -2554,6 +2654,8 @@ test('25. v42.9.4 PRO Abortable Mid-Download Cancel, Forge/NeoForge Mock HTTP Lo
 
   // Guarded background IPC calls across renderer.js & store-features.js
   assert.ok(/try\s*\{\s*Promise\.resolve\(window\.aetherAPI\?\.setUiScale\?\.\(s\)\)\.catch/.test(rendererSrc), 'ui:set-scale must be safely guarded');
+  assert.ok(/try\s*\{\s*Promise\.resolve\(window\.aetherAPI\?\.saveConfig\?\.\(/.test(rendererSrc), 'saveConfig must be safely guarded');
+  assert.ok(/try\s*\{\s*uuid = await window\.aetherAPI\?\.getCrackUuid\?\.\(/.test(rendererSrc), 'getCrackUuid must be wrapped in try/catch');
   assert.ok(/try\s*\{\s*res = await window\.aetherAPI\?\.fetchSkinBase64\?\.\(clean\)/.test(rendererSrc), 'skin:fetch-base64 must be wrapped in try/catch');
   assert.ok(/try\s*\{\s*res = await window\.aetherAPI\?\.getInstalledVersions\?\.\(state\.gameDir\)/.test(rendererSrc), 'mc:installed-versions must be wrapped in try/catch');
   assert.ok(/try\s*\{\s*res = await window\.aetherAPI\?\.listWorldBackups\?\.\(state\.gameDir\)/.test(storeSrc), 'worlds:backups-list must be wrapped in try/catch');

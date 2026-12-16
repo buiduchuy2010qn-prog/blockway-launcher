@@ -181,6 +181,8 @@ Handler.prototype.checkSum = async function (hash, file) {
 
 const _verifiedJavaCache = new Set();
 Handler.prototype.checkJava = async function (java) {
+  const signal = getHandlerAbortSignal(this);
+  throwIfAborted(signal);
   const javaBin = java || 'java';
   if (fastSkipEnabled && javaBin !== 'java') {
     const key = process.platform === 'win32' ? String(javaBin).toLowerCase() : String(javaBin);
@@ -188,10 +190,13 @@ Handler.prototype.checkJava = async function (java) {
       return { run: true };
     }
   }
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const { execFile } = require('child_process');
     try {
-      execFile(javaBin, ['-version'], { windowsHide: true, timeout: 10000 }, (error, stdout, stderr) => {
+      execFile(javaBin, ['-version'], { windowsHide: true, timeout: 10000, signal: signal || undefined }, (error, stdout, stderr) => {
+        if (signal?.aborted || isAbortOrCancelledError(error, signal)) {
+          return reject(createLaunchCancelledError());
+        }
         if (error) {
           return resolve({ run: false, message: error.message || String(error) });
         }
@@ -208,6 +213,9 @@ Handler.prototype.checkJava = async function (java) {
         resolve({ run: true });
       });
     } catch (syncErr) {
+      if (signal?.aborted || isAbortOrCancelledError(syncErr, signal)) {
+        return reject(createLaunchCancelledError());
+      }
       resolve({ run: false, message: syncErr?.message || String(syncErr) });
     }
   });
@@ -559,6 +567,10 @@ function fetchJsonOnce(url, redirectsLeft = 6, timeoutMs = 25000, signal = null)
           }
         },
         (res) => {
+          if (settled || effectiveSignal?.aborted) {
+            try { res.destroy(); } catch (_) {}
+            return;
+          }
           res.on('error', (err) => done(reject, err));
           if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
             res.resume();
@@ -718,6 +730,10 @@ function downloadFileOnce(url, destPath, redirectsLeft = 6, onChunk = null, time
       },
       (res) => {
         activeRes = res;
+        if (settled || effectiveSignal?.aborted) {
+          try { res.destroy(); } catch (_) {}
+          return;
+        }
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
           if (redirectsLeft <= 0) return cleanupPartAndReject(new Error('Download failed: too many redirects'));
@@ -767,7 +783,7 @@ function downloadFileOnce(url, destPath, redirectsLeft = 6, onChunk = null, time
             if (expectedLen > 0 && receivedBytes < expectedLen) {
               return cleanupPartAndReject(new Error(`Download truncated (${receivedBytes}/${expectedLen} bytes)`));
             }
-            if (/\.(jar|zip|mrpack|json)$/i.test(destPath) && !isQuickFileNotCorrupt(partPath, destPath)) {
+            if (!/\.html?$/i.test(destPath) && !isQuickFileNotCorrupt(partPath, destPath)) {
               return cleanupPartAndReject(new Error('Downloaded file failed integrity check'));
             }
             try {
@@ -963,9 +979,12 @@ function detectJavaPath(customGameDir, mcVersion = '1.21.4') {
 }
 
 async function ensureJavaRuntime(gameDir, mcVersion, requestedJavaPath, onStatus) {
+  const signal = getActiveLaunchSignal();
+  throwIfAborted(signal);
   // v40.0+: chọn đúng Java theo yêu cầu của từng phiên bản Minecraft (Java 8 / 17 / 21 / 25) trên cả Windows & Linux
   let need = 0;
-  try { need = await getRequiredJavaMajor(gameDir, mcVersion); } catch (_) { need = 0; }
+  try { need = await getRequiredJavaMajor(gameDir, mcVersion); } catch (e) { if (isAbortOrCancelledError(e, signal)) throw e; need = 0; }
+  throwIfAborted(signal);
 
   if (requestedJavaPath && requestedJavaPath !== 'java' && fs.existsSync(requestedJavaPath)) {
     ensureExecutablePermissionOnUnix(requestedJavaPath);
@@ -1111,6 +1130,8 @@ async function getRequiredJavaMajor(gameDir, mcVersion) {
     }
   } catch (_) {}
   if (!major) {
+    const signal = getActiveLaunchSignal();
+    throwIfAborted(signal);
     try {
       if (!cachedMojangManifest) cachedMojangManifest = await fetchJson('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json');
       const entry = (cachedMojangManifest.versions || []).find((v) => v.id === ver);
@@ -1118,7 +1139,9 @@ async function getRequiredJavaMajor(gameDir, mcVersion) {
         const vj = await fetchJson(entry.url);
         major = Number(vj?.javaVersion?.majorVersion) || 0;
       }
-    } catch (_) {}
+    } catch (e) {
+      if (isAbortOrCancelledError(e, signal)) throw e;
+    }
   }
   if (!major) {
     if (compareMcVersions(ver, '26.1') >= 0) major = 25;
@@ -1184,17 +1207,43 @@ function hashFileAsync(filePath, algo = 'sha256') {
 }
 
 function runSpawnAsync(cmd, args, opts = {}) {
+  const effectiveSignal = opts?.signal || getActiveLaunchSignal();
+  if (effectiveSignal?.aborted) return Promise.reject(createLaunchCancelledError());
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { windowsHide: true, stdio: 'ignore', ...opts });
-    child.on('error', reject);
+    let settled = false;
+    const spawnOpts = { windowsHide: true, stdio: 'ignore', ...opts };
+    delete spawnOpts.signal;
+    const child = spawn(cmd, args, spawnOpts);
+    const detachAbort = () => {
+      if (effectiveSignal) {
+        try { effectiveSignal.removeEventListener('abort', onAbort); } catch (_) {}
+      }
+    };
+    const done = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      detachAbort();
+      fn(val);
+    };
+    const onAbort = () => {
+      try { killTrackedProcess(child); } catch (_) {}
+      done(reject, createLaunchCancelledError());
+    };
+    if (effectiveSignal) {
+      effectiveSignal.addEventListener('abort', onAbort, { once: true });
+    }
+    child.on('error', (err) => done(reject, effectiveSignal?.aborted ? createLaunchCancelledError() : err));
     child.on('close', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`${cmd} exited with code ${code}`));
+      if (effectiveSignal?.aborted) return done(reject, createLaunchCancelledError());
+      if (code === 0) done(resolve);
+      else done(reject, new Error(`${cmd} exited with code ${code}`));
     });
   });
 }
 
-async function extractArchiveOffThread(archivePath, destDir, { skipDevDirs = false, isTarGz = false } = {}) {
+async function extractArchiveOffThread(archivePath, destDir, { skipDevDirs = false, isTarGz = false, signal = null } = {}) {
+  const effectiveSignal = signal || getActiveLaunchSignal();
+  throwIfAborted(effectiveSignal);
   if (!archivePath || !fs.existsSync(archivePath)) {
     throw new Error('Không tìm thấy tệp nén để giải nén.');
   }
@@ -1202,7 +1251,8 @@ async function extractArchiveOffThread(archivePath, destDir, { skipDevDirs = fal
   if (!root) throw new Error('Thiếu thư mục đích để giải nén.');
   fs.mkdirSync(root, { recursive: true });
   if (isTarGz) {
-    await runSpawnAsync('tar', ['-xzf', archivePath, '-C', root]);
+    await runSpawnAsync('tar', ['-xzf', archivePath, '-C', root], { signal: effectiveSignal });
+    throwIfAborted(effectiveSignal);
     return root;
   }
   const admZipPath = require.resolve('adm-zip');
@@ -1238,6 +1288,17 @@ async function extractArchiveOffThread(archivePath, destDir, { skipDevDirs = fal
     const { Worker } = require('node:worker_threads');
     await new Promise((resolve, reject) => {
       let settled = false;
+      const detachAbort = () => {
+        if (effectiveSignal) {
+          try { effectiveSignal.removeEventListener('abort', onAbort); } catch (_) {}
+        }
+      };
+      const done = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        detachAbort();
+        fn(val);
+      };
       const worker = new Worker(workerCode, {
         eval: true,
         workerData: {
@@ -1247,29 +1308,34 @@ async function extractArchiveOffThread(archivePath, destDir, { skipDevDirs = fal
           admZipPath
         }
       });
-      worker.on('message', () => {
-        if (!settled) {
-          settled = true;
-          resolve();
+      const onAbort = () => {
+        try { worker.terminate().catch?.(() => {}); } catch (_) {}
+        done(reject, createLaunchCancelledError());
+      };
+      if (effectiveSignal) {
+        if (effectiveSignal.aborted) {
+          onAbort();
+          return;
         }
+        effectiveSignal.addEventListener('abort', onAbort, { once: true });
+      }
+      worker.on('message', () => {
+        if (effectiveSignal?.aborted) return done(reject, createLaunchCancelledError());
+        done(resolve);
       });
       worker.on('error', (err) => {
-        if (!settled) {
-          settled = true;
-          reject(err);
-        }
+        done(reject, effectiveSignal?.aborted ? createLaunchCancelledError() : err);
       });
       worker.on('exit', (code) => {
-        if (!settled) {
-          settled = true;
-          if (code === 0) resolve();
-          else reject(new Error(`Worker giải nén dừng với mã ${code}`));
-        }
+        if (effectiveSignal?.aborted) return done(reject, createLaunchCancelledError());
+        if (code === 0) done(resolve);
+        else done(reject, new Error(`Worker giải nén dừng với mã ${code}`));
       });
     });
+    throwIfAborted(effectiveSignal);
     return root;
   } catch (err) {
-    if (/Zip-Slip/i.test(String(err?.message || ''))) throw err;
+    if (isAbortOrCancelledError(err, effectiveSignal) || /Zip-Slip/i.test(String(err?.message || ''))) throw err;
     return extractZipSafely(
       archivePath,
       root,
@@ -1281,42 +1347,68 @@ async function extractArchiveOffThread(archivePath, destDir, { skipDevDirs = fal
 }
 
 async function downloadPortableJava(gameDir, major, onStatus) {
-  const jreRoot = path.join(gameDir || getDefaultGameDir(), 'runtimes', `jre-${major}`);
+  const signal = getActiveLaunchSignal();
+  throwIfAborted(signal);
+  const runtimesRoot = path.join(gameDir || getDefaultGameDir(), 'runtimes');
+  const jreRoot = path.join(runtimesRoot, `jre-${major}`);
   const existing = findJavawInDir(jreRoot, 4).find((p) => getJavaMajorVersion(p) === major);
   if (existing) {
     ensureExecutablePermissionOnUnix(existing);
     return existing;
   }
-  fs.mkdirSync(jreRoot, { recursive: true });
+  fs.mkdirSync(runtimesRoot, { recursive: true });
   const { osName, archName, archiveExt } = getAdoptiumTargetPlatformAndArch();
-  const archivePath = path.join(jreRoot, `jre${major}.${archiveExt}`);
-  onStatus?.(`☕ Đang tự động tải Java ${major} Runtime cho ${osName.toUpperCase()} (${archName})...`);
-  const adoptiumUrl = `https://api.adoptium.net/v3/binary/latest/${major}/ga/${osName}/${archName}/jre/hotspot/normal/eclipse`;
-  await downloadFile(adoptiumUrl, archivePath);
-  onStatus?.(`☕ Đang giải nén Java ${major} Runtime...`);
-  if (archiveExt === 'zip') {
-    try {
-      await extractArchiveOffThread(archivePath, jreRoot, { isTarGz: false });
-    } catch (zipErr) {
-      if (/Zip-Slip/i.test(String(zipErr?.message || ''))) throw zipErr;
-      if (process.platform === 'win32') {
-        const safeSrc = archivePath.replace(/'/g, "''");
-        const safeDst = jreRoot.replace(/'/g, "''");
-        await runSpawnAsync('powershell.exe', [
-          '-NoProfile',
-          '-Command',
-          `Expand-Archive -LiteralPath '${safeSrc}' -DestinationPath '${safeDst}' -Force`
-        ]);
-      } else {
-        throw zipErr;
+  const stageDir = path.join(runtimesRoot, `.jre-${major}-stage-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`);
+  const archivePath = path.join(stageDir, `jre${major}.${archiveExt}`);
+  fs.mkdirSync(stageDir, { recursive: true });
+  try {
+    onStatus?.(`☕ Đang tự động tải Java ${major} Runtime cho ${osName.toUpperCase()} (${archName})...`);
+    const adoptiumUrl = `https://api.adoptium.net/v3/binary/latest/${major}/ga/${osName}/${archName}/jre/hotspot/normal/eclipse`;
+    await downloadFile(adoptiumUrl, archivePath, { redirectsLeft: 6, signal });
+    throwIfAborted(signal);
+    onStatus?.(`☕ Đang giải nén Java ${major} Runtime...`);
+    const extractTarget = path.join(stageDir, 'unpacked');
+    if (archiveExt === 'zip') {
+      try {
+        await extractArchiveOffThread(archivePath, extractTarget, { isTarGz: false, signal });
+      } catch (zipErr) {
+        if (isAbortOrCancelledError(zipErr, signal) || /Zip-Slip/i.test(String(zipErr?.message || ''))) throw zipErr;
+        if (process.platform === 'win32') {
+          const safeSrc = archivePath.replace(/'/g, "''");
+          const safeDst = extractTarget.replace(/'/g, "''");
+          await runSpawnAsync('powershell.exe', [
+            '-NoProfile',
+            '-Command',
+            `Expand-Archive -LiteralPath '${safeSrc}' -DestinationPath '${safeDst}' -Force`
+          ], { signal });
+        } else {
+          throw zipErr;
+        }
+      }
+    } else {
+      try {
+        await extractArchiveOffThread(archivePath, extractTarget, { isTarGz: true, signal });
+      } catch (tarErr) {
+        if (isAbortOrCancelledError(tarErr, signal)) throw tarErr;
       }
     }
-  } else {
-    try {
-      await extractArchiveOffThread(archivePath, jreRoot, { isTarGz: true });
-    } catch (_) {}
+    throwIfAborted(signal);
+    fs.mkdirSync(jreRoot, { recursive: true });
+    if (fs.existsSync(extractTarget)) {
+      for (const ent of fs.readdirSync(extractTarget)) {
+        const srcEntry = path.join(extractTarget, ent);
+        const dstEntry = path.join(jreRoot, ent);
+        try { if (fs.existsSync(dstEntry)) fs.rmSync(dstEntry, { recursive: true, force: true }); } catch (_) {}
+        try {
+          fs.renameSync(srcEntry, dstEntry);
+        } catch (_) {
+          fs.cpSync(srcEntry, dstEntry, { recursive: true, force: true });
+        }
+      }
+    }
+  } finally {
+    try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch (_) {}
   }
-  try { fs.unlinkSync(archivePath); } catch (_) {}
   javaMajorCache.clear();
   _listJavaCandidatesCache.clear();
   _detectJavaCache.clear();
@@ -6054,7 +6146,9 @@ async function ensureModsMatchVersion(gameDir, mcVersion, loaderType, onStatus, 
           metaDirty = true;
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      if (isAbortOrCancelledError(e)) throw e;
+    }
   }
   if (metaDirty) writeModsMetaManifest(modsFolder, meta);
 
@@ -7432,6 +7526,8 @@ function hasEnabledCustomSkinLoaderMod(rootDir) {
 }
 
 async function ensureCustomSkinLoaderMod(targetDir, mcVersion = '1.21.4', loaderType = 'fabric', onStatus) {
+  const signal = getActiveLaunchSignal();
+  throwIfAborted(signal);
   const effectiveLoader = normalizeModrinthLoader(loaderType, mcVersion);
   if (!['fabric', 'forge', 'neoforge', 'quilt'].includes(effectiveLoader)) {
     return { ok: false, status: 'unsupported-loader' };
@@ -7461,6 +7557,7 @@ async function ensureCustomSkinLoaderMod(targetDir, mcVersion = '1.21.4', loader
     }
 
     try {
+      throwIfAborted(signal);
       onStatus?.(`👕 Đang tự động trang bị CustomSkinLoader (Mojang • TLauncher • Ely.by • LittleSkin) cho MC ${mcVersion}...`);
       const r = await installModrinthProject({
         slug: 'customskinloader',
@@ -7469,6 +7566,7 @@ async function ensureCustomSkinLoaderMod(targetDir, mcVersion = '1.21.4', loader
         loaderType: effectiveLoader,
         gameDir: targetDir
       }, onStatus);
+      throwIfAborted(signal);
       if (r?.fileName) {
         configureCrackSkinSupport(targetDir);
         detachAetherSkinSyncResourcePack(targetDir);
@@ -7479,12 +7577,16 @@ async function ensureCustomSkinLoaderMod(targetDir, mcVersion = '1.21.4', loader
         onStatus?.(`👕 Đã tự động trang bị CustomSkinLoader (Skin Mojang • TLauncher • Ely.by • LittleSkin) cho MC ${mcVersion}!`);
         return { ok: true, status: 'installed', fileName: r.fileName };
       }
-    } catch (_) {}
+    } catch (e) {
+      if (isAbortOrCancelledError(e, signal)) throw e;
+    }
 
+    throwIfAborted(signal);
     checkedMap[cacheKey] = Date.now();
     try { fs.writeFileSync(markerPath, JSON.stringify(checkedMap, null, 2), 'utf8'); } catch (_) {}
     return { ok: false, status: 'unavailable' };
-  } catch (_) {
+  } catch (e) {
+    if (isAbortOrCancelledError(e, signal)) throw e;
     return { ok: false, status: 'unavailable' };
   }
 }
@@ -8017,7 +8119,10 @@ async function launchMinecraftInner(config, callbacks = {}, launchAbortControlle
         checkedMap[cacheKey] = Date.now();
         try { fs.writeFileSync(markerPath, JSON.stringify(checkedMap, null, 2), 'utf8'); } catch (_) {}
       }
-    } catch (_) {}
+    } catch (e) {
+      if (isAbortOrCancelledError(e, launchAbortController.signal)) throw createLaunchCancelledError();
+    }
+    checkCancelled();
   }
 
   // v42.9.2 PRO: Auto-ensure CustomSkinLoader + TLauncher/Mojang/Ely.by/LittleSkin config on modded loaders
@@ -8027,7 +8132,9 @@ async function launchMinecraftInner(config, callbacks = {}, launchAbortControlle
       await ensureCustomSkinLoaderMod(gameDirectory, mcVersion, effectiveLoaderType, callbacks.onStatus);
       configureCrackSkinSupport(gameDirectory);
       detachAetherSkinSyncResourcePack(gameDirectory);
-    } catch (_) {}
+    } catch (e) {
+      if (isAbortOrCancelledError(e, launchAbortController.signal)) throw createLaunchCancelledError();
+    }
     checkCancelled();
   }
 
@@ -8367,7 +8474,16 @@ async function launchMinecraftInner(config, callbacks = {}, launchAbortControlle
   }
 
   const proc = await launcher.launch(launchOpts);
-  checkCancelled();
+  const cancelledAfterLaunch = (typeof callbacks.isCancelled === 'function' && callbacks.isCancelled()) || launchAbortController.signal.aborted;
+  if (cancelledAfterLaunch) {
+    // Kill ONLY this stale late-spawned process locally — never leak an orphan JVM or clobber a newer session's globals!
+    closeEmitted = true;
+    if (proc && proc.pid) {
+      try { proc.on('error', () => {}); } catch (_) {}
+      killTrackedProcess(proc);
+    }
+    throw createLaunchCancelledError();
+  }
   if (!proc || !proc.pid) {
     if (fastExitTimer && !activeMcProcess) {
       clearTimeout(fastExitTimer);
@@ -8388,15 +8504,6 @@ async function launchMinecraftInner(config, callbacks = {}, launchAbortControlle
     callbacks.onLog?.(`[Java Spawn Error] ${spawnErr?.message || spawnErr}`);
     if (processSpawned) finalizeCloseOnce(-1);
   });
-
-  if (typeof callbacks.isCancelled === 'function' && callbacks.isCancelled()) {
-    // Kill ONLY this stale late-spawned process locally — never clobber a newer session's activeMcProcess or manualForceKilled!
-    closeEmitted = true;
-    killTrackedProcess(proc);
-    const cancelErr = new Error('Đã hủy khởi động Minecraft theo yêu cầu.');
-    cancelErr.code = 'LAUNCH_CANCELLED';
-    throw cancelErr;
-  }
 
   processSpawned = true;
   if (proc?.pid && typeof os.setPriority === 'function') {
@@ -8936,7 +9043,7 @@ const { pipeline } = require('stream/promises');
 let PackZip = null;
 try { PackZip = require('adm-zip'); } catch (_) { PackZip = null; }
 
-const PACK_UA = 'BlockWay-Launcher/40.0 (github.com/buiduchuy2010qn-prog/blockway-launcher)';
+const PACK_UA = 'BlockWay-Launcher/42.9.4 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)';
 const CF_API = 'https://api.curseforge.com';
 const CF_GAME_ID = 432;
 const CF_CLASS = { modpack: 4471, mod: 6, resourcepack: 12, world: 17, shader: 6552, datapack: 6945 };
@@ -8968,8 +9075,14 @@ function cacheSet(key, val, ttlMs = 20 * 60 * 1000) {
   return val;
 }
 
-async function packFetchJson(url, { headers = {}, method = 'GET', body, timeoutMs = 25000 } = {}) {
+async function packFetchJson(url, { headers = {}, method = 'GET', body, timeoutMs = 25000, signal = null } = {}) {
+  const effectiveSignal = signal || getActiveLaunchSignal();
+  throwIfAborted(effectiveSignal);
   const ctrl = new AbortController();
+  const onParentAbort = () => ctrl.abort(createLaunchCancelledError());
+  if (effectiveSignal) {
+    effectiveSignal.addEventListener('abort', onParentAbort, { once: true });
+  }
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
@@ -8990,8 +9103,14 @@ async function packFetchJson(url, { headers = {}, method = 'GET', body, timeoutM
     }
     const txt = await res.text();
     return JSON.parse(String(txt || '').replace(/^\uFEFF/, ''));
+  } catch (err) {
+    if (isAbortOrCancelledError(err, effectiveSignal)) throw createLaunchCancelledError();
+    throw err;
   } finally {
     clearTimeout(timer);
+    if (effectiveSignal) {
+      try { effectiveSignal.removeEventListener('abort', onParentAbort); } catch (_) {}
+    }
   }
 }
 
@@ -9053,7 +9172,7 @@ async function downloadVerified(urls, destPath, hashes = {}, attempts = 3, optio
     throwIfAborted(signal);
     for (const url of list) {
       throwIfAborted(signal);
-      const tmp = `${destPath}.part`;
+      const tmp = `${destPath}.part.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}`;
       try {
         const ctrl = new AbortController();
         const onParentAbort = () => ctrl.abort(createLaunchCancelledError());
@@ -9066,7 +9185,7 @@ async function downloadVerified(urls, destPath, hashes = {}, attempts = 3, optio
         try {
           res = await fetch(url, { headers: { 'User-Agent': PACK_UA }, redirect: 'follow', signal: ctrl.signal });
           if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-          await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmp));
+          await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmp), { signal: ctrl.signal });
         } finally {
           clearTimeout(timer);
           if (signal) {
@@ -11105,14 +11224,31 @@ async function prepareCoopHostMods({
    5) Thư Viện Ảnh Chụp Trong Game (listLocalScreenshots / deleteLocalScreenshot)
    ============================================================================ */
 
-function postModrinthJsonOnce(apiPath, bodyObj, timeout = 15000) {
+function postModrinthJsonOnce(apiPath, bodyObj, timeout = 15000, signal = null) {
+  const effectiveSignal = signal || getActiveLaunchSignal();
+  if (effectiveSignal?.aborted) return Promise.reject(createLaunchCancelledError());
   return new Promise((resolve, reject) => {
     let settled = false;
+    let activeReq = null;
+    const detachAbort = () => {
+      if (effectiveSignal) {
+        try { effectiveSignal.removeEventListener('abort', onAbort); } catch (_) {}
+      }
+    };
     const done = (fn, val) => {
       if (settled) return;
       settled = true;
+      detachAbort();
       fn(val);
     };
+    const onAbort = () => {
+      const abortErr = createLaunchCancelledError();
+      try { activeReq?.destroy(abortErr); } catch (_) {}
+      done(reject, abortErr);
+    };
+    if (effectiveSignal) {
+      effectiveSignal.addEventListener('abort', onAbort, { once: true });
+    }
     const payload = Buffer.from(JSON.stringify(bodyObj || {}), 'utf8');
     const req = https.request(
       `https://api.modrinth.com${apiPath}`,
@@ -11127,6 +11263,10 @@ function postModrinthJsonOnce(apiPath, bodyObj, timeout = 15000) {
         timeout
       },
       (res) => {
+        if (settled || effectiveSignal?.aborted) {
+          try { res.destroy(); } catch (_) {}
+          return;
+        }
         res.on('error', (err) => done(reject, err));
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
@@ -11147,6 +11287,7 @@ function postModrinthJsonOnce(apiPath, bodyObj, timeout = 15000) {
         });
       }
     );
+    activeReq = req;
     req.on('error', (err) => done(reject, err));
     req.on('timeout', () => {
       const tErr = new Error('Timeout');
@@ -11158,28 +11299,36 @@ function postModrinthJsonOnce(apiPath, bodyObj, timeout = 15000) {
   });
 }
 
-async function postModrinthJson(apiPath, bodyObj, timeout = 15000) {
+async function postModrinthJson(apiPath, bodyObj, timeout = 15000, signal = null) {
+  const effectiveSignal = signal || getActiveLaunchSignal();
   const maxAttempts = 3;
   let lastErr = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    throwIfAborted(effectiveSignal);
     try {
-      return await postModrinthJsonOnce(apiPath, bodyObj, timeout);
+      return await postModrinthJsonOnce(apiPath, bodyObj, timeout, effectiveSignal);
     } catch (err) {
       lastErr = err;
+      if (isAbortOrCancelledError(err, effectiveSignal)) {
+        throw createLaunchCancelledError();
+      }
       if (attempt >= maxAttempts || !isRetryableNetworkError(err, err?.statusCode)) {
         throw err;
       }
-      await sleepMs(err?.retryAfterMs || (400 * Math.pow(2, attempt - 1)));
+      await sleepMs(err?.retryAfterMs || (400 * Math.pow(2, attempt - 1)), effectiveSignal);
     }
   }
   throw lastErr;
 }
 
 async function lookupModrinthBySha1Map(filePaths) {
+  const signal = getActiveLaunchSignal();
+  throwIfAborted(signal);
   const hashToFile = {};
   const fileToHash = {};
   const hashes = [];
   for (const fp of filePaths || []) {
+    throwIfAborted(signal);
     try {
       if (!fs.existsSync(fp)) continue;
       const h = await hashFileAsync(fp, 'sha1');
@@ -11193,13 +11342,16 @@ async function lookupModrinthBySha1Map(filePaths) {
   const mergedByHash = {};
   const chunkSize = 50;
   for (let i = 0; i < hashes.length; i += chunkSize) {
+    throwIfAborted(signal);
     const batch = hashes.slice(i, i + chunkSize);
     try {
-      const part = await postModrinthJson('/v2/version_files', { hashes: batch, algorithm: 'sha1' });
+      const part = await postModrinthJson('/v2/version_files', { hashes: batch, algorithm: 'sha1' }, 15000, signal);
       if (part && typeof part === 'object') {
         Object.assign(mergedByHash, part);
       }
-    } catch (_) {}
+    } catch (e) {
+      if (isAbortOrCancelledError(e, signal)) throw e;
+    }
   }
   return { byHash: mergedByHash, fileToHash };
 }
@@ -17285,27 +17437,48 @@ function probeHorizonLaunchApi(clientPath, buildMetaHint = null) {
   }
 }
 
-function fetchJsonShortTimeout(url, timeoutMs = 4500, redirectsLeft = 5) {
+function fetchJsonShortTimeout(url, timeoutMs = 4500, redirectsLeft = 5, signal = null) {
+  const effectiveSignal = signal || getActiveLaunchSignal();
+  if (effectiveSignal?.aborted) return Promise.resolve(null);
   return new Promise((resolve) => {
     let settled = false;
+    let activeReq = null;
+    const detachAbort = () => {
+      if (effectiveSignal) {
+        try { effectiveSignal.removeEventListener('abort', onAbort); } catch (_) {}
+      }
+    };
     const done = (val) => {
       if (!settled) {
         settled = true;
+        detachAbort();
         resolve(val);
       }
     };
+    const onAbort = () => {
+      try { activeReq?.destroy(); } catch (_) {}
+      done(null);
+    };
+    if (effectiveSignal) {
+      effectiveSignal.addEventListener('abort', onAbort, { once: true });
+    }
     try {
       const req = https.get(
         url,
-        { agent: httpsKeepAliveAgent, headers: { 'User-Agent': 'BlockWay-Launcher/41.6' }, timeout: timeoutMs },
+        { agent: httpsKeepAliveAgent, headers: { 'User-Agent': 'BlockWay-Launcher/42.9.4' }, timeout: timeoutMs },
         (res) => {
+          if (settled || effectiveSignal?.aborted) {
+            try { res.destroy(); } catch (_) {}
+            return done(null);
+          }
           if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
             res.resume();
             if (redirectsLeft <= 0) return done(null);
             const nextUrl = res.headers.location.startsWith('http')
               ? res.headers.location
               : new URL(res.headers.location, url).toString();
-            return fetchJsonShortTimeout(nextUrl, timeoutMs, redirectsLeft - 1).then(done);
+            detachAbort();
+            return fetchJsonShortTimeout(nextUrl, timeoutMs, redirectsLeft - 1, effectiveSignal).then(done);
           }
           if (res.statusCode !== 200) {
             res.resume();
@@ -17326,6 +17499,7 @@ function fetchJsonShortTimeout(url, timeoutMs = 4500, redirectsLeft = 5) {
           res.on('error', () => done(null));
         }
       );
+      activeReq = req;
       req.on('timeout', () => {
         try { req.destroy(); } catch (_) {}
         done(null);
@@ -18739,7 +18913,16 @@ async function launchHorizonRustClient({
     skinModel = 'default'
   } = config;
 
+  const checkHorizonCancelled = () => {
+    throwIfAborted(getActiveLaunchSignal());
+    if (typeof callbacks.isCancelled === 'function' && callbacks.isCancelled()) {
+      throw createLaunchCancelledError();
+    }
+  };
+  checkHorizonCancelled();
+
   const hz = await ensureHorizonEnginePrepared({ rootDir, callbacks, autoUpgrade: false });
+  checkHorizonCancelled();
   const modsSourceDir = path.basename(gameDirectory) === 'horizon-rust' ? rootDir : gameDirectory;
   ensureHorizonModsDefaults(modsSourceDir);
 
@@ -18757,7 +18940,10 @@ async function launchHorizonRustClient({
       if (autoPort?.ported > 0) {
         callbacks.onStatus?.(`🦀 Đã tự động chuyển ${autoPort.ported} gói Mod mới sang định dạng chạy thật bằng Rust!`);
       }
-    } catch (_) {}
+    } catch (e) {
+      if (isAbortOrCancelledError(e)) throw e;
+    }
+    checkHorizonCancelled();
   }
 
   // Sync horizon-mods.txt to isolated horizon-rust workspace after any auto-port
@@ -19050,6 +19236,7 @@ async function launchHorizonRustClient({
     }
   } catch (_) {}
 
+  checkHorizonCancelled();
   ensureWindowsHighPerfGpuPreference([hz.clientPath], { gentleMode: false });
   applyCrossPlatformDriverEnv({ gentleMode: false, targetEnv: env });
 
@@ -19345,6 +19532,7 @@ module.exports = {
   fetchJson,
   downloadFile,
   downloadFirstAvailable,
+  downloadVerified,
   installLegacyForgeFromInstaller,
   runPool,
   prepareCustomLoaderJson

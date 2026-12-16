@@ -1174,32 +1174,34 @@ function saveCurrentConfig() {
         installedVersions: Array.isArray(state.installedVersions) ? state.installedVersions.slice(0, 40) : []
       }));
     } catch (_) {}
-    window.aetherAPI.saveConfig({
-      theme: state.theme, authMode: state.authMode, username: state.username,
-      savedAccounts: state.savedAccounts, crackSkinSync: state.crackSkinSync, msProfile: state.msProfile, cloudProfile: state.cloudProfile, customDbUrl: state.customDbUrl,
-      selectedVersion: state.selectedVersion, selectedCore: state.selectedCore,
-      selectedLoaderVersion: state.selectedLoaderVersion, ramGB: state.ramGB,
-      javaPath: state.javaPath, gameDir: state.gameDir, serverIp: state.serverIp,
-      fastSkipHash: state.fastSkipHash, aikarFlags: state.aikarFlags,
-      hideLauncherOnPlay: state.hideLauncherOnPlay, skinModel: state.skinModel, selectedSkinPreset: state.selectedSkinPreset, cachedSkinDataUrl: state.cachedSkinDataUrl, customAvatarDataUrl: state.customAvatarDataUrl || '',
-      capeType: state.capeType, winResolution: state.winResolution, uiScale: Number(state.uiScale) || 1.0,
-      accentColor: state.accentColor || '', uiDensity: state.uiDensity || 'normal', uiSidebarMode: state.uiSidebarMode || 'full', uiCornerMode: state.uiCornerMode || 'normal',
-      favoriteServers: state.favoriteServers, acceptedEula: state.acceptedEula, skipLaunchConfirm: state.skipLaunchConfirm,
-      autoBackupWorlds: state.autoBackupWorlds !== false, discordRpcEnabled: state.discordRpcEnabled !== false,
-      autoViLang: state.autoViLang !== false, potatoGraphicsPreset: Boolean(state.potatoGraphicsPreset),
-      smartRamCoach: state.smartRamCoach !== false,
-      gentleSmoothMode: state.gentleSmoothMode !== false,
-      deepSmoothEngine: state.deepSmoothEngine !== false,
-      deepSmoothProfile: state.deepSmoothProfile || 'balanced',
-      deepSmoothLayers: Array.isArray(state.deepSmoothLayers) ? state.deepSmoothLayers : null,
-      autoCreateFirstWorld: state.autoCreateFirstWorld !== false,
-      uiV33ThemeMigrated: Boolean(state.uiV33ThemeMigrated),
-      uiV42HorizonGlassMigrated: Boolean(state.uiV42HorizonGlassMigrated),
-      customWallpaper: state.customWallpaper || '',
-      customWpLabel: state.customWpLabel || '',
-      skinCloset: Array.isArray(state.skinCloset) ? state.skinCloset.slice(0, 12) : [],
-      pinnedServers: Array.isArray(state.pinnedServers) ? state.pinnedServers.slice(0, 50) : []
-    });
+    try {
+      Promise.resolve(window.aetherAPI?.saveConfig?.({
+        theme: state.theme, authMode: state.authMode, username: state.username,
+        savedAccounts: state.savedAccounts, crackSkinSync: state.crackSkinSync, msProfile: state.msProfile, cloudProfile: state.cloudProfile, customDbUrl: state.customDbUrl,
+        selectedVersion: state.selectedVersion, selectedCore: state.selectedCore,
+        selectedLoaderVersion: state.selectedLoaderVersion, ramGB: state.ramGB,
+        javaPath: state.javaPath, gameDir: state.gameDir, serverIp: state.serverIp,
+        fastSkipHash: state.fastSkipHash, aikarFlags: state.aikarFlags,
+        hideLauncherOnPlay: state.hideLauncherOnPlay, skinModel: state.skinModel, selectedSkinPreset: state.selectedSkinPreset, cachedSkinDataUrl: state.cachedSkinDataUrl, customAvatarDataUrl: state.customAvatarDataUrl || '',
+        capeType: state.capeType, winResolution: state.winResolution, uiScale: Number(state.uiScale) || 1.0,
+        accentColor: state.accentColor || '', uiDensity: state.uiDensity || 'normal', uiSidebarMode: state.uiSidebarMode || 'full', uiCornerMode: state.uiCornerMode || 'normal',
+        favoriteServers: state.favoriteServers, acceptedEula: state.acceptedEula, skipLaunchConfirm: state.skipLaunchConfirm,
+        autoBackupWorlds: state.autoBackupWorlds !== false, discordRpcEnabled: state.discordRpcEnabled !== false,
+        autoViLang: state.autoViLang !== false, potatoGraphicsPreset: Boolean(state.potatoGraphicsPreset),
+        smartRamCoach: state.smartRamCoach !== false,
+        gentleSmoothMode: state.gentleSmoothMode !== false,
+        deepSmoothEngine: state.deepSmoothEngine !== false,
+        deepSmoothProfile: state.deepSmoothProfile || 'balanced',
+        deepSmoothLayers: Array.isArray(state.deepSmoothLayers) ? state.deepSmoothLayers : null,
+        autoCreateFirstWorld: state.autoCreateFirstWorld !== false,
+        uiV33ThemeMigrated: Boolean(state.uiV33ThemeMigrated),
+        uiV42HorizonGlassMigrated: Boolean(state.uiV42HorizonGlassMigrated),
+        customWallpaper: state.customWallpaper || '',
+        customWpLabel: state.customWpLabel || '',
+        skinCloset: Array.isArray(state.skinCloset) ? state.skinCloset.slice(0, 12) : [],
+        pinnedServers: Array.isArray(state.pinnedServers) ? state.pinnedServers.slice(0, 50) : []
+      })).catch(() => {});
+    } catch (_) {}
   }, 120);
 }
 
@@ -1288,7 +1290,12 @@ function renderSavedAccounts() {
 }
 
 async function updateCrackUuidPreview(name) {
-  const uuid = await window.aetherAPI.getCrackUuid(name || 'StevePlayer');
+  let uuid = '';
+  try {
+    uuid = await window.aetherAPI?.getCrackUuid?.(name || 'StevePlayer');
+  } catch (_) {
+    uuid = '';
+  }
   const tag = document.getElementById('uuidPreviewTag');
   if (tag && typeof uuid === 'string' && uuid) tag.textContent = `UUID: ${uuid.slice(0, 8)}...`;
 }
@@ -1805,8 +1812,13 @@ window.addEventListener('DOMContentLoaded', async () => {
   updateSystemTelemetryUI(state);
 
   // 2. Start system info scan in parallel, but await fast config read (~1ms) FIRST so UI never flashes StevePlayer/dark theme
-  const sysPromise = window.aetherAPI.getSystemInfo();
-  const saved = await window.aetherAPI.getConfig();
+  const sysPromise = Promise.resolve(window.aetherAPI?.getSystemInfo?.()).catch(() => null);
+  let saved = null;
+  try {
+    saved = await window.aetherAPI?.getConfig?.();
+  } catch (_) {
+    saved = null;
+  }
   const hadSavedGameDir = Boolean(saved?.gameDir);
   if (saved) {
     Object.assign(state, saved);

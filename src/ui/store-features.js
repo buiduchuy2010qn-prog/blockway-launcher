@@ -5111,12 +5111,18 @@ async function openCrashDoctorModal(exitCodeOrOpts = null, autoHealOnOpen = fals
 
   const acts = Array.isArray(res.actions) ? [...res.actions] : [];
   const realIssues = (res.causes || []).filter((c) => c.severity === 'high' || c.severity === 'medium');
-  const hasTargetedFix = acts.some(
+  const targetedActs = acts.filter(
     (a) => !a.optional && ['disable-mod', 'install-mod', 'increase-ram', 'install-java', 'repair-cache'].includes(a.type)
   );
+  const hasTargetedFix = targetedActs.length > 0;
   const completedFixKeys = new Set();
   const priorAppliedFixNotes = [];
-  const getFixKey = (act) => `${act.type}:${act.slug || act.fileName || act.targetRam || act.major || act.javaMajor || ''}`;
+  let doctorBusyDepth = 0;
+  const getFixKey = (act) => {
+    if (!act) return '';
+    if (act.type === 'increase-ram') return 'increase-ram';
+    return `${act.type}:${act.slug || act.fileName || act.targetRam || act.major || act.javaMajor || ''}`;
+  };
   const recordCompletedFix = (fixKey, appliedNote = '') => {
     if (fixKey) completedFixKeys.add(fixKey);
     if (appliedNote && !priorAppliedFixNotes.includes(appliedNote)) {
@@ -5133,6 +5139,42 @@ async function openCrashDoctorModal(exitCodeOrOpts = null, autoHealOnOpen = fals
         b.textContent = `✓ ${b.textContent.trim().replace(/^[^\wÀ-ỹ]+\s*/, '')}`;
       }
     });
+    const btnHealAllNow = document.getElementById('btnCrashAutoHealAll');
+    if (btnHealAllNow && hasTargetedFix && priorAppliedFixNotes.length > 0 && targetedActs.every((a) => completedFixKeys.has(getFixKey(a)))) {
+      btnHealAllNow.dataset.done = '1';
+      btnHealAllNow.disabled = true;
+      btnHealAllNow.textContent = '✓ Đã Sửa Xong Các Lỗi Đã Phát Hiện!';
+    }
+  };
+  const setDoctorActionsBusy = (busy) => {
+    setRelaunchBusy(busy);
+    const btnHealAllNow = document.getElementById('btnCrashAutoHealAll');
+    if (btnHealAllNow) {
+      if (busy) {
+        btnHealAllNow.disabled = true;
+      } else if (btnHealAllNow.dataset.done !== '1') {
+        btnHealAllNow.disabled = false;
+      }
+    }
+    if (actionsEl) {
+      actionsEl.querySelectorAll('.crash-fix-btn').forEach((b) => {
+        const act = acts[Number(b.dataset.fixidx)];
+        if (busy) {
+          b.disabled = true;
+        } else if (!act || !completedFixKeys.has(getFixKey(act))) {
+          b.disabled = false;
+        }
+      });
+    }
+    if (!busy) syncCompletedFixButtonsUI();
+  };
+  const pushDoctorBusy = () => {
+    doctorBusyDepth += 1;
+    if (doctorBusyDepth === 1) setDoctorActionsBusy(true);
+  };
+  const popDoctorBusy = () => {
+    doctorBusyDepth = Math.max(0, doctorBusyDepth - 1);
+    if (doctorBusyDepth === 0) setDoctorActionsBusy(false);
   };
 
   const renderCauses = (causesList) => {
@@ -5167,7 +5209,7 @@ async function openCrashDoctorModal(exitCodeOrOpts = null, autoHealOnOpen = fals
 
   // Targeted 1-Click Healer: fixes detected root causes honestly without blindly mutating working server modpacks
   const executeAutoHealAll = async ({ includeModSync = false } = {}) => {
-    setRelaunchBusy(true);
+    pushDoctorBusy();
     setDoctorStatus(`⏳ <strong>Đang áp dụng sửa lỗi mục tiêu</strong> cho <strong>${escapeHtml(targetLabel)}</strong>...`);
     const fixedNotes = [];
     const checkedNotes = [];
@@ -5305,8 +5347,12 @@ async function openCrashDoctorModal(exitCodeOrOpts = null, autoHealOnOpen = fals
               recordCompletedFix(null, note);
               fixedNotes.push(note);
             }
-            if (keptList.length > 0 && upList.length === 0 && depList.length === 0 && disList.length === 0 && preDisabledSet.size === 0) {
-              checkedNotes.push(`Kiểm tra ${keptList.length} Mod đã khớp chuẩn bản ${targetVer}`);
+            if (upList.length === 0 && depList.length === 0 && disList.length === 0 && preDisabledSet.size === 0) {
+              checkedNotes.push(
+                keptList.length > 0
+                  ? `Kiểm tra ${keptList.length} Mod đã khớp chuẩn bản ${targetVer}`
+                  : `Kiểm tra thư mục mods/ (không có Mod xung đột cần đồng bộ cho bản ${targetVer})`
+              );
             }
           } else {
             failedNotes.push(`Đồng bộ Mod thất bại${syncRes?.error ? ` (${syncRes.error})` : ''}`);
@@ -5390,6 +5436,7 @@ async function openCrashDoctorModal(exitCodeOrOpts = null, autoHealOnOpen = fals
         syncCompletedFixButtonsUI();
         const btnHealAllNow = document.getElementById('btnCrashAutoHealAll');
         if (btnHealAllNow) {
+          btnHealAllNow.dataset.done = '1';
           btnHealAllNow.disabled = true;
           btnHealAllNow.textContent = '✓ Đã Sửa Xong Các Lỗi Đã Phát Hiện!';
         }
@@ -5442,7 +5489,7 @@ async function openCrashDoctorModal(exitCodeOrOpts = null, autoHealOnOpen = fals
       setDoctorStatus(`⚠️ Lỗi trong quá trình tự sửa: ${escapeHtml(err.message)}`, true);
       return { ok: false, partial: false, noOp: false, fixedNotes, checkedNotes, failedNotes: [err.message] };
     } finally {
-      setRelaunchBusy(false);
+      popDoctorBusy();
     }
   };
 
@@ -5464,10 +5511,13 @@ async function openCrashDoctorModal(exitCodeOrOpts = null, autoHealOnOpen = fals
     const btnHealAll = document.getElementById('btnCrashAutoHealAll');
     if (btnHealAll) {
       btnHealAll.onclick = async () => {
+        if (doctorBusyDepth > 0) return;
         btnHealAll.disabled = true;
         btnHealAll.textContent = '⏳ Đang áp dụng sửa lỗi đã phát hiện...';
         const healRes = await executeAutoHealAll({ includeModSync: false });
         if (healRes?.ok) {
+          btnHealAll.dataset.done = '1';
+          btnHealAll.disabled = true;
           btnHealAll.textContent = '✓ Đã Sửa Xong Các Lỗi Đã Phát Hiện!';
         } else if (healRes?.noOp) {
           btnHealAll.disabled = false;
@@ -5483,10 +5533,13 @@ async function openCrashDoctorModal(exitCodeOrOpts = null, autoHealOnOpen = fals
 
     actionsEl.querySelectorAll('.crash-fix-btn').forEach((btn) => {
       btn.onclick = async () => {
+        if (doctorBusyDepth > 0) return;
         const act = acts[Number(btn.dataset.fixidx)];
         if (!act) return;
         const fixKey = getFixKey(act);
+        if (completedFixKeys.has(fixKey)) return;
         const orig = btn.textContent;
+        pushDoctorBusy();
         btn.disabled = true;
         btn.textContent = '⏳ Đang xử lý...';
         try {
@@ -5507,7 +5560,6 @@ async function openCrashDoctorModal(exitCodeOrOpts = null, autoHealOnOpen = fals
               await refreshLocalAddonsCount();
             } else {
               btn.textContent = `⚠️ ${r?.error || 'Không tìm thấy bản phù hợp'}`;
-              btn.disabled = false;
               setDoctorStatus(`⚠️ Không thể cài thư viện "${escapeHtml(act.slug)}": ${escapeHtml(r?.error || 'Lỗi mạng hoặc chưa có bản hỗ trợ')}`, true);
             }
           } else if (act.type === 'disable-mod' && act.fileName) {
@@ -5519,7 +5571,6 @@ async function openCrashDoctorModal(exitCodeOrOpts = null, autoHealOnOpen = fals
               await refreshLocalAddonsCount();
             } else {
               btn.textContent = orig;
-              btn.disabled = false;
               setDoctorStatus(`⚠️ Không thể tắt <strong>${escapeHtml(act.fileName)}</strong>: ${escapeHtml(tr?.error || 'Tệp không tồn tại hoặc đang bị khóa')}`, true);
             }
           } else if (act.type === 'repair-cache' && typeof window.aetherAPI.repairLaunchCache === 'function') {
@@ -5540,18 +5591,18 @@ async function openCrashDoctorModal(exitCodeOrOpts = null, autoHealOnOpen = fals
               await refreshLocalAddonsCount();
             } else {
               btn.textContent = orig;
-              btn.disabled = false;
               setDoctorStatus(`⚠️ Không thể dọn bộ đệm: ${escapeHtml(rep?.error || 'Lỗi không xác định')}`, true);
             }
           } else if (act.type === 'sync-all-mods') {
             const healRes = await executeAutoHealAll({ includeModSync: true });
             if (healRes?.ok) {
+              recordCompletedFix(fixKey);
               btn.textContent = '✓ Đã đồng bộ toàn bộ Mod!';
             } else if (healRes?.noOp) {
+              recordCompletedFix(fixKey);
               btn.textContent = '✓ Toàn bộ Mod đã khớp chuẩn!';
             } else {
               btn.textContent = orig;
-              btn.disabled = false;
             }
           } else if (act.type === 'increase-ram') {
             const targetGB = Math.min(16, Math.max((targetRam || 4) + 2, Number(act.targetRam) || 6));
@@ -5582,14 +5633,14 @@ async function openCrashDoctorModal(exitCodeOrOpts = null, autoHealOnOpen = fals
               setDoctorStatus(`☕ Đã tải &amp; cấu hình <strong>Java ${act.major || 21}</strong> thành công!`);
             } else {
               btn.textContent = orig;
-              btn.disabled = false;
               setDoctorStatus(`⚠️ Không tải được Java ${act.major || 21}: ${escapeHtml(jRes?.error || 'Lỗi mạng')}`, true);
             }
           }
         } catch (err) {
           btn.textContent = orig;
-          btn.disabled = false;
           setDoctorStatus(`⚠️ Lỗi khi tự sửa: ${escapeHtml(err.message)}`, true);
+        } finally {
+          popDoctorBusy();
         }
       };
     });

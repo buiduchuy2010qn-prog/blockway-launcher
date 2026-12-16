@@ -1,6 +1,6 @@
 {
   "version": "42.9.4",
-  "generatedAt": "2026-12-16T15:48:03.395Z",
+  "generatedAt": "2026-12-16T16:05:25.762Z",
   "algorithm": "sha256",
   "files": {
     "package.json": {
@@ -12,8 +12,8 @@
       "size": 100
     },
     "src/launcher-engine.js": {
-      "sha256": "e6d1ab1f144706181e61b61be317b5cab41ed89d365c0fc7bb5560fede6f16ac",
-      "size": 801518
+      "sha256": "f440c43fe6b84f2d990cc1b369fe2708529472ffab315d4f1bd5ef45a363e94f",
+      "size": 809302
     },
     "src/main.js": {
       "sha256": "aaf90bd7e8b331b030ba2035c175fc316116b926071624d14db23570ef216a41",
@@ -96,16 +96,16 @@
       "size": 266141
     },
     "src/ui/renderer.js": {
-      "sha256": "d2906ca76c901227080114bcea4cf2f47979244c9b6c6c4b1db94e61e6b605b6",
-      "size": 196168
+      "sha256": "b22bcb2ebb9c801d0565e60f6ac67d430a0ffa851744d4b26eb90cb6929e68bf",
+      "size": 196447
     },
     "src/ui/skinview3d.bundle.js": {
       "sha256": "e2a60ce607f2169e24b18bfd6e5214113b66f30d92e23f9a021ebbd4b21c08d3",
       "size": 477198
     },
     "src/ui/store-features.js": {
-      "sha256": "baeb6c18faf3d7ea9028802c8c896125fb6739707f2da6eef20f8a11d1e9f539",
-      "size": 544297
+      "sha256": "2e9f91287db4a65e5aeea2dbf386993f03abfcb0f16abf46bbd170ff23361505",
+      "size": 546196
     },
     "src/ui/styles.css": {
       "sha256": "7b942245d70a9cc56ab3107a4c67ed64da15e619a7d6b0402457148403961048",
