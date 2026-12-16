@@ -1,23 +1,23 @@
 {
-  "version": "42.9.4",
-  "generatedAt": "2026-12-16T16:05:25.762Z",
+  "version": "42.9.5",
+  "generatedAt": "2026-12-16T16:21:17.289Z",
   "algorithm": "sha256",
   "files": {
     "package.json": {
-      "sha256": "52093ca9e8034375c3d45a6776c39f7a7ec07581a7cea2f8d24632e8fce162b5",
-      "size": 2598
+      "sha256": "8f591e37d72ec010a892e4280146417d94e507c96e94331508169d6ac12c7e94",
+      "size": 2573
     },
     "src/aether-cloud-auth.js": {
       "sha256": "52017e2eace13720f3a038dbc216d8df4ff700bac3951788a90793726cc99fd4",
       "size": 100
     },
     "src/launcher-engine.js": {
-      "sha256": "f440c43fe6b84f2d990cc1b369fe2708529472ffab315d4f1bd5ef45a363e94f",
+      "sha256": "db6ca1010316d8e6712bb821a6e33790fa69044fd9d43a3f5124720bd4207966",
       "size": 809302
     },
     "src/main.js": {
-      "sha256": "aaf90bd7e8b331b030ba2035c175fc316116b926071624d14db23570ef216a41",
-      "size": 140312
+      "sha256": "677d5f54153e3592191e8e68ea74abda5e74a79e572d507d6518022f2b1944b2",
+      "size": 140051
     },
     "src/microsoft-auth.js": {
       "sha256": "215e6fdc183437e813c34aefe8e249fdc0f7cc68f6a53f2bb90a93425c3ea25c",
@@ -27,21 +27,17 @@
       "sha256": "1c971c2eeee7cf2703ba2b923370ab5aa3d9fbb7a2004275f75d411e46b0dd02",
       "size": 16501
     },
-    "src/ui/app-banner-hero.png": {
-      "sha256": "92ee9d30e1aebfb481190a35b3fd7443c0c99bf470762e7ac577695dfd983661",
-      "size": 824627
-    },
-    "src/ui/app-banner.png": {
-      "sha256": "ad1d472fa01a083342dc17bf938cbef0a54f94e42ec70a866aea47cf5b778e37",
-      "size": 830387
+    "src/ui/app-banner-hero.webp": {
+      "sha256": "ee91795b55437cea62ed29e8e09b5719b4c8d198f96dce245e5ef08910c6e52c",
+      "size": 71688
     },
     "src/ui/app-icon.ico": {
       "sha256": "d1904287ccae9503f991ff45381cdef0c5e990c41bd3948d9f397f0540ff5cfa",
       "size": 260571
     },
     "src/ui/app-logo.png": {
-      "sha256": "bf2f0563bb0c181565cc558bb8225240b768b9d1045f2ddf9e47c594af71c087",
-      "size": 703070
+      "sha256": "0df75b5e67aa5d5c58b89148301e1a8b51f223f1898c6e3b03b1702f3c400c82",
+      "size": 169994
     },
     "src/ui/fonts/BricolageGrotesque-SemiBold.ttf": {
       "sha256": "097a80a91f8d2a4c3e2db8008432847bf7de18328669298e8802282d8b1f163c",
@@ -76,36 +72,36 @@
       "size": 4383
     },
     "src/ui/horizon-glass.css": {
-      "sha256": "6e70e13ce6b54c0d53856127c3167c384185bb5d5f460d88f8be229b13ea72f5",
-      "size": 96145
+      "sha256": "f2635d0b8b94c79d975929935281333b4737b18413a1073aa794248edbcf7b30",
+      "size": 96519
     },
     "src/ui/horizon-glass.js": {
       "sha256": "4d8fc9912a3cd2793a5a8a78c9fa0eb2f2c48745c8bd6a1d4768369832f088bf",
       "size": 31758
     },
     "src/ui/index.html": {
-      "sha256": "8afe5deeee612662ba822911c120fca2e44869309eb095a64dfccab5009ed169",
-      "size": 255834
+      "sha256": "64fd76b7e1ad4aad9f5066e937b16bffbf66849d8e8221066632e4f20328b260",
+      "size": 256715
     },
     "src/ui/installer-eula.txt": {
       "sha256": "9f493c67ec1d18ce85b7dd0c43283182b37962f80219a189b4703b649f16e94c",
       "size": 1682
     },
     "src/ui/layout-v33.css": {
-      "sha256": "7018430f3bbdbd2736b9660308a32105c9104c7b449c62beceb34156b3e15fde",
-      "size": 266141
+      "sha256": "e86b4958585fa2cd3e5ab50a004515c0626c7b91ec2e30ca87d88d122c337551",
+      "size": 266148
     },
     "src/ui/renderer.js": {
-      "sha256": "b22bcb2ebb9c801d0565e60f6ac67d430a0ffa851744d4b26eb90cb6929e68bf",
-      "size": 196447
+      "sha256": "e1bc07489fcf6003437b762728a540a7427e3738748b512faceb7b4a0f19e777",
+      "size": 196889
     },
     "src/ui/skinview3d.bundle.js": {
       "sha256": "e2a60ce607f2169e24b18bfd6e5214113b66f30d92e23f9a021ebbd4b21c08d3",
       "size": 477198
     },
     "src/ui/store-features.js": {
-      "sha256": "2e9f91287db4a65e5aeea2dbf386993f03abfcb0f16abf46bbd170ff23361505",
-      "size": 546196
+      "sha256": "213df50425367243a3700b69372bcafda96bd8ff47cdecf3d15137c5575d79a4",
+      "size": 545873
     },
     "src/ui/styles.css": {
       "sha256": "7b942245d70a9cc56ab3107a4c67ed64da15e619a7d6b0402457148403961048",
@@ -115,37 +111,37 @@
       "sha256": "5462a5c8fed55375c8960d3aa12df33bee28a51806a22e750e7276d4987ccf31",
       "size": 124634
     },
-    "src/ui/worlds-real/nether.jpg": {
-      "sha256": "5301722fc490ad8ab98349c53a873e0f0ce328cc661ac4c8ff02605215eed82e",
-      "size": 275418
+    "src/ui/worlds-real/nether.webp": {
+      "sha256": "780be4d1aff6de4ad01240aa4ebc989bdf43a9d736dd431107c862f34a3a3975",
+      "size": 33804
     },
-    "src/ui/worlds-real/night.jpg": {
-      "sha256": "3dccba14ec7dc18b2300d1ae87bacedbee11e662d7ca43e7baddb6fbd4877611",
-      "size": 113097
+    "src/ui/worlds-real/night.webp": {
+      "sha256": "23876ec9957a013ee193886f718e711cf61c9e68064772ccca8845aee2ee7e40",
+      "size": 10574
     },
-    "src/ui/worlds-real/sunset.jpg": {
-      "sha256": "dfa342a9d55658e79eb6b669b00eb065f81bf2b37b4604c7cc88af92823d5406",
-      "size": 195577
+    "src/ui/worlds-real/sunset.webp": {
+      "sha256": "0d2daa3dcfa95a979d3591470bd22f5a5d7499d3755aea7ec6508e131428cdc4",
+      "size": 23132
     },
-    "src/ui/worlds-real/survival.jpg": {
-      "sha256": "5ba973eda8fe205a0900d25d5c4ab408d95d39394c00784583cc35e56fc2c6af",
-      "size": 175810
+    "src/ui/worlds-real/survival.webp": {
+      "sha256": "d943e3699d5e338dc6d4bb694c46c9f0c24b6e2f21071f56c1b365977b2e397d",
+      "size": 21726
     },
-    "src/ui/worlds-real/underwater.jpg": {
-      "sha256": "12a172d825b2cfe92e2addfeb846a0feacea2e44569b470bac22d0a951548e34",
-      "size": 195128
+    "src/ui/worlds-real/underwater.webp": {
+      "sha256": "7472da8894f648d0d60319b929f3d56369b1c362cdf50c46b363d21fe8d2355a",
+      "size": 21882
     },
     "src/ui/worlds-real/valley.webp": {
       "sha256": "369d533ffcd0ef95bccd28aff95e9791d8e382e12d1f2504394c6ca56d3f8d5a",
       "size": 127240
     },
-    "src/ui/worlds-real/village.jpg": {
-      "sha256": "dc8fdd1cb35da630f9f51d088735e9934dc5be79add272b4af875a6316b8e6e8",
-      "size": 376934
+    "src/ui/worlds-real/village.webp": {
+      "sha256": "66fe77868c882f641cd05b21cdd10892891d0a7856be1b0786649a1bf8d2ca3f",
+      "size": 47860
     },
     "src/world-creator.js": {
-      "sha256": "0eebafcf4f0ffda6d94a3f77e838130715cfb2cc68609d510257681680bc6f94",
-      "size": 52429
+      "sha256": "2f74360117949d02b30c20dadf436c732829e3c2bf5a7c95d242706fc0c2eed5",
+      "size": 52435
     }
   }
 }

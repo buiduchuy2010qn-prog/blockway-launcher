@@ -6912,7 +6912,7 @@ function initV402FeaturesUI() {
   const btnGalleryResetWp = document.getElementById('btnGalleryResetWallpaper');
   if (btnGalleryResetWp) {
     btnGalleryResetWp.onclick = () => {
-      if (typeof window.applyHeroWallpaper === 'function') window.applyHeroWallpaper('app-banner-hero.png', 'BlockWay');
+      if (typeof window.applyHeroWallpaper === 'function') window.applyHeroWallpaper('app-banner-hero.webp', 'BlockWay');
       showAetherNotification('🔄 Đã đưa hình nền trang chủ về mặc định BlockWay.', 'success', 3000);
     };
   }
@@ -7431,8 +7431,6 @@ function initV402FeaturesUI() {
     const t = getModStoreTarget();
     window.aetherAPI.openHorizonHmodsFolder(t.dir);
   });
-  // Refresh the Rust Studio count badge once on startup
-  setTimeout(() => { window.refreshHorizonRustModStudio?.(true); }, 1200);
 }
 
 /* ============================================================================
@@ -8459,7 +8457,6 @@ function initV406FeaturesUI() {
   if (btnApplyRam) {
     btnApplyRam.onclick = () => applySmartRamCoachRecommendation(true);
   }
-  setTimeout(() => refreshSmartRamCoachUI(), 650);
 }
 
 /* ============================================================================
@@ -8674,7 +8671,7 @@ const INLINE_CURATED_SEEDS_FALLBACK = [
     seed: '-4270204629242599305',
     badge: 'Khởi Đầu Êm Đềm',
     coordsHint: 'Xuất hiện cạnh làng (X: 32, Z: -40)',
-    previewImage: 'worlds-real/sunset.jpg',
+    previewImage: 'worlds-real/sunset.webp',
     description: 'Ngôi làng thảo nguyên nằm trên sườn đồi thoai thoải sát dòng sông lớn, sẵn ruộng lúa và nhà dân làng ngay từ ngày đầu tiên.'
   },
   {
@@ -8683,7 +8680,7 @@ const INLINE_CURATED_SEEDS_FALLBACK = [
     seed: '5706378859201728440',
     badge: 'An Toàn Xây Căn Cứ',
     coordsHint: 'Ngay sát điểm xuất hiện (X: 60, Z: 90)',
-    previewImage: 'worlds-real/village.jpg',
+    previewImage: 'worlds-real/village.webp',
     description: 'Quần thể làng rộng lớn trên cao nguyên thoáng đãng, có sẵn Iron Golem tuần tra, lò nung và hẻm núi khoáng sản ngay kế bên.'
   },
   {
@@ -8692,7 +8689,7 @@ const INLINE_CURATED_SEEDS_FALLBACK = [
     seed: '-3420545464665791887',
     badge: 'Sinh Tồn Biển Ấm',
     coordsHint: 'Vịnh san hô tại X: 0, Z: 0',
-    previewImage: 'worlds-real/underwater.jpg',
+    previewImage: 'worlds-real/underwater.webp',
     description: 'Vùng biển ấm rực rỡ rạn san hô đa sắc màu cùng đàn cá nhiệt đới, bao quanh bởi xác tàu đắm và di tích đại dương cổ.'
   },
   {
@@ -8701,7 +8698,7 @@ const INLINE_CURATED_SEEDS_FALLBACK = [
     seed: '-4530634556500121041',
     badge: 'Speedrun Chuẩn',
     coordsHint: 'Cổng Nether dẫn thẳng rừng Crimson',
-    previewImage: 'worlds-real/nether.jpg',
+    previewImage: 'worlds-real/nether.webp',
     description: 'Hồ dung nham gần Spawn mở cổng thẳng vào rừng đỏ Crimson Forest giàu vàng và Piglin trao đổi Ender Pearl tốc độ cao.'
   },
   {
@@ -8710,7 +8707,7 @@ const INLINE_CURATED_SEEDS_FALLBACK = [
     seed: '8678942899319966093',
     badge: 'Sinh Tồn Chuẩn',
     coordsHint: 'Thung lũng tại X: 40, Z: -60',
-    previewImage: 'worlds-real/survival.jpg',
+    previewImage: 'worlds-real/survival.webp',
     description: 'Địa hình thung lũng cỏ xanh xen kẽ sườn đồi thoáng rộng, cân bằng tài nguyên gỗ, đá, quặng sắt cho hành trình sinh tồn dài lâu.'
   },
   {
@@ -8719,7 +8716,7 @@ const INLINE_CURATED_SEEDS_FALLBACK = [
     seed: '-7253978062019363248',
     badge: 'Thử Thách Hardcore',
     coordsHint: 'Đồng bằng mở tại X: -120, Z: 95',
-    previewImage: 'worlds-real/night.jpg',
+    previewImage: 'worlds-real/night.webp',
     description: 'Tầm nhìn chân trời rộng mở dưới bầu trời đêm đầy sao, thích hợp cho thử thách 100 Ngày Hardcore hoặc xây dựng công trình lớn.'
   },
   {
@@ -9297,11 +9294,6 @@ function initV407FeaturesUI() {
       window.aetherAPI.openGameDir(targetFolder);
     };
   }
-
-  setTimeout(() => {
-    refreshPvpModeUI();
-    refreshReplayStudioUI();
-  }, 850);
 }
 
 /* ===================== v40.8 PRO — KÉO-THẢ CÀI MỌI THỨ (Mod • Shader • Resource Pack • Map • Modpack) ===================== */
@@ -9781,7 +9773,7 @@ function initV410TurboSmoothUI() {
 
   setTimeout(() => {
     refreshDeepSmoothBadgesUI();
-  }, 600);
+  }, 1000);
 }
 
 // =========================================================================
@@ -9928,6 +9920,8 @@ function updateLocalServerLivePillUI(st = {}) {
     btnStop.disabled = !st.running;
   }
 }
+
+window.refreshLocalServerStudioModalUI = refreshLocalServerStudioModalUI;
 
 async function openLocalServerStudioModal() {
   const modal = document.getElementById('localServerStudioModal');
@@ -10315,11 +10309,6 @@ function initV412PowerSuiteUI() {
     const el = document.getElementById(id);
     if (el) el.addEventListener('click', (e) => runRestorePlayerPrefsUI(e.currentTarget));
   });
-
-  // Populate dedicated section card hardware advisor on startup
-  setTimeout(() => {
-    refreshLocalServerStudioModalUI();
-  }, 550);
 }
 
 window.addEventListener('DOMContentLoaded', () => {

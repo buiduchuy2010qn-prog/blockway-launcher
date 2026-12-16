@@ -1,12 +1,12 @@
-# ⚡ BlockWay Launcher v42.9.4 PRO — Pure Horizon Glass Unified Edition (`blockway-launcher`)
+# ⚡ BlockWay Launcher v42.9.5 PRO — Pure Horizon Glass Unified Edition (`blockway-launcher`)
 
 <p align="center">
-  <img src="src/ui/app-banner.png" alt="BlockWay Launcher — Every World, One Place" width="100%" style="border-radius:14px;" />
+  <img src="docs/app-banner.png" alt="BlockWay Launcher — Every World, One Place" width="100%" style="border-radius:14px;" />
 </p>
 
 <p align="center">
   <a href="https://buiduchuy2010qn-prog.github.io/blockway-launcher/"><img src="https://img.shields.io/badge/Official_Website-BlockWay_Launcher-0284c7?style=for-the-badge" alt="Website" /></a>
-  <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher/releases/latest"><img src="https://img.shields.io/badge/Release-v42.9.4_PRO-6b4bff?style=for-the-badge" alt="Latest Release" /></a>
+  <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher/releases/latest"><img src="https://img.shields.io/badge/Release-v42.9.5_PRO-6b4bff?style=for-the-badge" alt="Latest Release" /></a>
   <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher"><img src="https://img.shields.io/badge/Minecraft_1.7.10_to_26.3-8_Core_Loaders_+_Horizon_Rust-f97316?style=for-the-badge" alt="8 Core Loaders" /></a>
 </p>
 
@@ -15,6 +15,13 @@
 🌐 **Trang chủ chính thức:** **[https://buiduchuy2010qn-prog.github.io/blockway-launcher/](https://buiduchuy2010qn-prog.github.io/blockway-launcher/)**
 
 ---
+
+## ✨ Điểm mới trong `v42.9.5 PRO` (Lightweight Assets, Lazy Startup & Render Polish)
+
+- **🪶 Nén tài nguyên ảnh & Gói OTA gọn nhẹ (~2.5 MB):**
+  - Chuyển `app-banner-hero.png` (`805.3 KB`) sang `app-banner-hero.webp` (`70 KB`), chuyển 6 ảnh thế giới `.jpg` sang `.webp` (tổng 8 ảnh `401.2 KB`), nén gọn `app-logo.png` (`686.6 KB` → `166 KB`), và loại banner `README` (`app-banner.png`, `810.9 KB`) khỏi gói cập nhật OTA.
+- **⚡ Trì hoãn tác vụ nền & Giảm chi phí kết xuất giao diện:**
+  - Chuyển các lệnh nạp trạng thái Rust Studio, RAM Coach, PvP/Replay và Local Server từ lúc mới mở app sang khi người dùng thực sự chuyển tab (`switchMainTab`), tăng chu kỳ đo phần cứng `getSystemInfo()` lên `30s` (bỏ qua khi ẩn hoặc ở tab khác), gỡ bỏ lớp `backdrop-filter: blur(8px)` kép ở `.modal-backdrop`, thêm `contain: layout style` cho danh sách thẻ và `decoding="async"` / `loading="lazy"` cho ảnh.
 
 ## ✨ Điểm mới trong `v42.9.4 PRO` (Stability, Atomic Retry, Abortable Launch & Crash Doctor 3.0)
 

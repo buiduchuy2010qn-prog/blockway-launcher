@@ -558,7 +558,7 @@ function fetchBinaryBufferOnce(url, redirects = 3) {
     try { mod = getMainHttpMod(url); } catch (e) { return done(reject, e); }
     const req = mod.get(
       url,
-      { headers: { 'User-Agent': 'BlockWay-Launcher/42.9.4' }, timeout: 12000 },
+      { headers: { 'User-Agent': 'BlockWay-Launcher/42.9.5' }, timeout: 12000 },
       (res) => {
         res.on('error', (e) => done(reject, e));
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
@@ -613,8 +613,7 @@ async function ensureAppIconSyncedAndApplied() {
     try { fs.mkdirSync(userDataDir, { recursive: true }); } catch (_) {}
     const bwIcoPath = path.join(userDataDir, 'app-icon-blockway-v322.ico');
     const pngPath = path.join(uiDir, 'app-logo.png');
-    const bannerPath = path.join(uiDir, 'app-banner.png');
-    const heroBannerPath = path.join(uiDir, 'app-banner-hero.png');
+    const heroBannerPath = path.join(uiDir, 'app-banner-hero.webp');
     const baseRaw = 'https://raw.githubusercontent.com/buiduchuy2010qn-prog/blockway-launcher/main/src/ui';
     if (!fs.existsSync(icoPath)) {
       const buf = await fetchBinaryBuffer(`${baseRaw}/app-icon.ico?t=${Date.now()}`);
@@ -627,13 +626,9 @@ async function ensureAppIconSyncedAndApplied() {
       const buf = await fetchBinaryBuffer(`${baseRaw}/app-logo.png?t=${Date.now()}`);
       fs.writeFileSync(pngPath, buf);
     }
-    if (!fs.existsSync(bannerPath)) {
-      const buf = await fetchBinaryBuffer(`${baseRaw}/app-banner.png?t=${Date.now()}`);
-      fs.writeFileSync(bannerPath, buf);
-    }
     if (!fs.existsSync(heroBannerPath)) {
       try {
-        const buf = await fetchBinaryBuffer(`${baseRaw}/app-banner-hero.png?t=${Date.now()}`);
+        const buf = await fetchBinaryBuffer(`${baseRaw}/app-banner-hero.webp?t=${Date.now()}`);
         fs.writeFileSync(heroBannerPath, buf);
       } catch (_) {}
     }
@@ -1653,7 +1648,7 @@ function fetchJsonSimpleOnce(url, redirects = 3) {
     try { mod = getMainHttpMod(url); } catch (e) { return done(reject, e); }
     const req = mod.get(
       url,
-      { headers: { 'User-Agent': 'BlockWay-Updater/42.9.4' }, timeout: 10000 },
+      { headers: { 'User-Agent': 'BlockWay-Updater/42.9.5' }, timeout: 10000 },
       (res) => {
         res.on('error', (e) => done(reject, e));
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects > 0) {
@@ -1752,7 +1747,7 @@ function downloadWithProgressOnce(url, destPath, onPct, redirects = 3) {
     try { mod = getMainHttpMod(url); } catch (e) { return reject(e); }
     const req = mod.get(
       url,
-      { headers: { 'User-Agent': 'BlockWay-Updater/42.9.4' }, timeout: 20000 },
+      { headers: { 'User-Agent': 'BlockWay-Updater/42.9.5' }, timeout: 20000 },
       (res) => {
         activeRes = res;
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
@@ -1857,7 +1852,7 @@ const CRITICAL_OTA_UI_FILES = [
   'src/ui/horizon-glass.js',
   'src/ui/fonts/Geist-Regular.ttf',
   'src/ui/fonts/BricolageGrotesque-SemiBold.ttf',
-  'src/ui/worlds-real/survival.jpg'
+  'src/ui/worlds-real/survival.webp'
 ];
 
 function isWritableUnpackedAppRoot(appRoot) {
@@ -2066,8 +2061,7 @@ ipcMain.handle('updater:install-now', async (_e, downloadUrl, latestVersion) => 
         'src/ui/skinview3d.bundle.js',
         'src/ui/renderer.js',
         'src/ui/store-features.js',
-        'src/ui/app-banner.png',
-        'src/ui/app-banner-hero.png',
+        'src/ui/app-banner-hero.webp',
         'src/ui/app-logo.png',
         'src/ui/app-icon.ico'
       ];

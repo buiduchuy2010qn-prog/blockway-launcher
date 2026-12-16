@@ -2627,20 +2627,19 @@ test('25. v42.9.4 PRO Abortable Mid-Download Cancel, Forge/NeoForge Mock HTTP Lo
   const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
   const docsHtml = fs.readFileSync(path.join(REPO_ROOT, 'docs/index.html'), 'utf8');
 
-  assert.equal(pkg.version, '42.9.4', 'package.json must be bumped to 42.9.4');
-  assert.equal(pkgLock.version, '42.9.4', 'package-lock.json must be bumped to 42.9.4');
-  assert.equal(pkgLock.packages?.['']?.version, '42.9.4', 'package-lock.json root package must be 42.9.4');
-  assert.equal(manifest.version, '42.9.4', 'ota-manifest.json must be bumped to 42.9.4');
+  assert.equal(pkgLock.version, pkg.version, 'package-lock.json must match package.json version');
+  assert.equal(pkgLock.packages?.['']?.version, pkg.version, 'package-lock.json root package must match package.json version');
+  assert.equal(manifest.version, pkg.version, 'ota-manifest.json must match package.json version');
   assert.equal(pkg.build?.asar, false, 'package.json must preserve asar: false');
   assert.equal(pkg.overrides?.tar, '^8.1.2', 'package.json must preserve overrides.tar ^8.1.2');
-  assert.ok(html.includes('v42.9.4 PRO'), 'src/ui/index.html must include v42.9.4 PRO changelog & header');
-  assert.ok(html.includes('[BlockWay Launcher v42.9.4 PRO]'), 'src/ui/index.html console output must show v42.9.4 PRO');
-  assert.ok(rendererSrc.includes("res?.currentVersion || '42.9.4'"), 'src/ui/renderer.js fallback must be 42.9.4');
-  assert.ok(mainSrc.includes('BlockWay-Launcher/42.9.4') && mainSrc.includes('BlockWay-Updater/42.9.4'), 'src/main.js User-Agents must be 42.9.4');
-  assert.ok(engineSrc.includes('BlockWay-Launcher/42.9.4'), 'src/launcher-engine.js User-Agents must be 42.9.4');
+  assert.ok(html.includes('v42.9.4 PRO'), 'src/ui/index.html must include v42.9.4 PRO changelog');
+  assert.ok(html.includes(`[BlockWay Launcher v${pkg.version} PRO]`), 'src/ui/index.html console output must match current version');
+  assert.ok(rendererSrc.includes(`res?.currentVersion || '${pkg.version}'`), 'src/ui/renderer.js fallback must match current version');
+  assert.ok(mainSrc.includes(`BlockWay-Launcher/${pkg.version}`) && mainSrc.includes(`BlockWay-Updater/${pkg.version}`), 'src/main.js User-Agents must match current version');
+  assert.ok(engineSrc.includes(`BlockWay-Launcher/${pkg.version}`), 'src/launcher-engine.js User-Agents must match current version');
   assert.equal(/BlockWay-Launcher\/(40\.0|41\.6)\b/.test(engineSrc), false, 'src/launcher-engine.js must not retain stale 40.0/41.6 User-Agent strings');
-  assert.ok(readme.includes('BlockWay Launcher v42.9.4 PRO') && readme.includes('## ✨ Điểm mới trong `v42.9.4 PRO`'), 'README.md must document v42.9.4 PRO');
-  assert.ok(docsHtml.includes('BlockWay Launcher v42.9.4 PRO'), 'docs/index.html must reflect v42.9.4 PRO');
+  assert.ok(readme.includes(`BlockWay Launcher v${pkg.version} PRO`) && readme.includes('## ✨ Điểm mới trong `v42.9.4 PRO`'), 'README.md must match current version & document v42.9.4 PRO');
+  assert.ok(docsHtml.includes(`BlockWay Launcher v${pkg.version} PRO`), 'docs/index.html must reflect current version');
 
   // Crash Doctor individual vs 1-Click deduplication, busy lock & honest checkedOnlyNoOp status
   assert.ok(storeSrc.includes('const priorAppliedFixNotes = [];'), 'Crash Doctor must track priorAppliedFixNotes across retries & individual fixes');
@@ -2672,5 +2671,94 @@ test('25. v42.9.4 PRO Abortable Mid-Download Cancel, Forge/NeoForge Mock HTTP Lo
   assert.ok(mainSrc.includes("path.join(userDataDir, 'app-icon-blockway-v322.ico')"), 'Cached .ico must reside in app.getPath(userData)');
   assert.equal(fs.existsSync(path.join(REPO_ROOT, 'src', 'ui', 'app-icon-blockway-v322.ico')), false, 'No untracked .ico file may exist in src/ui/');
 });
+
+test('26. v42.9.5 PRO Lightweight Assets, Lazy Tab Hydration, Single-Pass Modal Blur & OTA Slimming', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'ota-manifest.json'), 'utf8'));
+  const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'main.js'), 'utf8');
+  const glassCss = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'horizon-glass.css'), 'utf8');
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'index.html'), 'utf8');
+  const rendererSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'renderer.js'), 'utf8');
+  const storeSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'store-features.js'), 'utf8');
+
+  assert.equal(pkg.version, '42.9.5', 'package.json must be bumped to 42.9.5');
+  assert.equal(manifest.version, '42.9.5', 'ota-manifest.json must be bumped to 42.9.5');
+
+  // 26a. Compressed UI assets and zero stale image references in src/
+  const heroWebpPath = path.join(REPO_ROOT, 'src', 'ui', 'app-banner-hero.webp');
+  const heroPngPath = path.join(REPO_ROOT, 'src', 'ui', 'app-banner-hero.png');
+  assert.equal(fs.existsSync(heroWebpPath), true, 'app-banner-hero.webp must exist');
+  assert.equal(fs.existsSync(heroPngPath), false, 'app-banner-hero.png must be deleted');
+  assert.ok(fs.statSync(heroWebpPath).size < 200 * 1024, 'app-banner-hero.webp must be < 200 KB');
+
+  const logoPath = path.join(REPO_ROOT, 'src', 'ui', 'app-logo.png');
+  assert.equal(fs.existsSync(logoPath), true, 'app-logo.png must exist');
+  assert.ok(fs.statSync(logoPath).size < 200 * 1024, 'app-logo.png must be < 200 KB');
+
+  const wrDir = path.join(REPO_ROOT, 'src', 'ui', 'worlds-real');
+  const wrFiles = fs.readdirSync(wrDir);
+  const wrJpgs = wrFiles.filter((f) => /\.jpg$/i.test(f));
+  const wrWebps = wrFiles.filter((f) => /\.webp$/i.test(f));
+  assert.equal(wrJpgs.length, 0, 'worlds-real/ must contain 0 .jpg files');
+  assert.equal(wrWebps.length, 8, 'worlds-real/ must contain 8 .webp files');
+  const wrTotalBytes = wrWebps.reduce((s, f) => s + fs.statSync(path.join(wrDir, f)).size, 0);
+  assert.ok(wrTotalBytes < 750 * 1024, `worlds-real/*.webp total (${wrTotalBytes}) must be < 750 KB`);
+
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'src', 'ui', 'app-banner.png')), false, 'app-banner.png must be moved out of src/ui/');
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'docs', 'app-banner.png')), true, 'docs/app-banner.png must exist for README.md');
+  assert.equal(Boolean(manifest.files['src/ui/app-banner.png']), false, 'ota-manifest.json must omit README app-banner.png');
+  assert.equal(mainSrc.includes('src/ui/app-banner.png'), false, 'src/main.js must not include README app-banner.png in OTA lists');
+
+  const srcTextFiles = [];
+  (function collect(dir) {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) collect(full);
+      else if (/\.(js|html|css|json)$/i.test(ent.name)) srcTextFiles.push(full);
+    }
+  })(path.join(REPO_ROOT, 'src'));
+  for (const fp of srcTextFiles) {
+    const content = fs.readFileSync(fp, 'utf8');
+    assert.equal(
+      /app-banner-hero\.png|worlds-real\/[^'")\s]+\.jpg/i.test(content),
+      false,
+      `Leftover stale image reference in ${path.relative(REPO_ROOT, fp)}`
+    );
+  }
+
+  // 26b. Deferred startup hydration & reduced hardware polling
+  assert.equal(/setTimeout\([^)]*refreshHorizonRustModStudio/.test(storeSrc), false, 'Eager refreshHorizonRustModStudio startup timer must be removed');
+  assert.equal(/setTimeout\([^)]*refreshSmartRamCoachUI/.test(storeSrc), false, 'Eager refreshSmartRamCoachUI startup timer must be removed');
+  assert.equal(/setTimeout\([^)]*refreshPvpModeUI/.test(storeSrc), false, 'Eager refreshPvpModeUI startup timer must be removed');
+  assert.equal(/setTimeout\([^)]*refreshLocalServerStudioModalUI/.test(storeSrc), false, 'Eager refreshLocalServerStudioModalUI startup timer must be removed');
+  assert.ok(rendererSrc.includes('state._rustStudioHydrated') && rendererSrc.includes('refreshLocalServerStudioModalUI'), 'renderer.js switchMainTab must lazily hydrate Rust Studio & Local Server Studio');
+
+  const sysIntervalMatch = rendererSrc.match(/setInterval\(async \(\) => \{[\s\S]*?getSystemInfo\(\)[\s\S]*?\},\s*(\d+)\)/);
+  assert.ok(sysIntervalMatch && Number(sysIntervalMatch[1]) === 30000, 'getSystemInfo polling interval must be 30000ms');
+
+  // 26c. Single-pass modal blur, list card containment & async image decoding
+  assert.ok(
+    /\.modal-backdrop\s*\{[^}]*backdrop-filter:\s*none\s*!important/s.test(glassCss),
+    '.modal-backdrop must disable double blur via backdrop-filter: none !important'
+  );
+  assert.ok(glassCss.includes('contain: layout style;'), 'horizon-glass.css must declare contain: layout style for list cards');
+  const imgTags = html.match(/<img\b[^>]*>/gi) || [];
+  assert.ok(imgTags.length >= 20);
+  for (const tag of imgTags) {
+    assert.ok(/\bdecoding="async"/i.test(tag), `<img> must include decoding="async": ${tag}`);
+  }
+
+  // 26d. Pure LF line endings on all modified text files
+  for (const rel of [
+    'package.json', 'package-lock.json', 'ota-manifest.json', 'README.md', 'docs/index.html',
+    'src/main.js', 'src/launcher-engine.js', 'src/world-creator.js',
+    'src/ui/index.html', 'src/ui/layout-v33.css', 'src/ui/horizon-glass.css',
+    'src/ui/renderer.js', 'src/ui/store-features.js', 'test/smoke.test.js'
+  ]) {
+    const raw = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    assert.equal(raw.includes('\r\n'), false, `${rel} must use pure LF line endings`);
+  }
+});
+
 
 

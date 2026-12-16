@@ -562,7 +562,7 @@ function fetchJsonOnce(url, redirectsLeft = 6, timeoutMs = 25000, signal = null)
           agent: transport.agent,
           timeout: timeoutMs,
           headers: {
-            'User-Agent': 'BlockWay-Launcher/42.9.4 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)',
+            'User-Agent': 'BlockWay-Launcher/42.9.5 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)',
             Accept: 'application/json, */*;q=0.8'
           }
         },
@@ -725,7 +725,7 @@ function downloadFileOnce(url, destPath, redirectsLeft = 6, onChunk = null, time
       url,
       {
         agent: transport.agent,
-        headers: { 'User-Agent': 'BlockWay-Launcher/42.9.4' },
+        headers: { 'User-Agent': 'BlockWay-Launcher/42.9.5' },
         timeout: timeoutMs
       },
       (res) => {
@@ -9043,7 +9043,7 @@ const { pipeline } = require('stream/promises');
 let PackZip = null;
 try { PackZip = require('adm-zip'); } catch (_) { PackZip = null; }
 
-const PACK_UA = 'BlockWay-Launcher/42.9.4 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)';
+const PACK_UA = 'BlockWay-Launcher/42.9.5 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)';
 const CF_API = 'https://api.curseforge.com';
 const CF_GAME_ID = 432;
 const CF_CLASS = { modpack: 4471, mod: 6, resourcepack: 12, world: 17, shader: 6552, datapack: 6945 };
@@ -15145,7 +15145,7 @@ function fetchBufferHttpsOnce(url, timeoutMs = 12000, redirectsLeft = 6, allowed
     if (Array.isArray(allowedHosts) && !allowedHosts.some((h) => parsedUrl.hostname === h || parsedUrl.hostname.endsWith(`.${h}`))) {
       return done(reject, new Error('Nguồn chuyển hướng không nằm trong danh sách máy chủ cho phép.'));
     }
-    const req = https.get(safeUrl, { agent: httpsKeepAliveAgent, headers: { 'User-Agent': 'BlockWay-Launcher/42.9.4' }, timeout: timeoutMs }, (res) => {
+    const req = https.get(safeUrl, { agent: httpsKeepAliveAgent, headers: { 'User-Agent': 'BlockWay-Launcher/42.9.5' }, timeout: timeoutMs }, (res) => {
       res.on('error', (err) => done(reject, err));
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
@@ -15436,7 +15436,7 @@ function fetchJsonShort(url, timeoutMs = 4500, redirectsLeft = 4) {
     const req = https.get(parsed.toString(), {
       agent: httpsKeepAliveAgent,
       timeout: timeoutMs,
-      headers: { 'User-Agent': 'BlockWay-Launcher/42.9.4' }
+      headers: { 'User-Agent': 'BlockWay-Launcher/42.9.5' }
     }, (res) => {
       res.on('error', (err) => done(reject, err));
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
@@ -17465,7 +17465,7 @@ function fetchJsonShortTimeout(url, timeoutMs = 4500, redirectsLeft = 5, signal 
     try {
       const req = https.get(
         url,
-        { agent: httpsKeepAliveAgent, headers: { 'User-Agent': 'BlockWay-Launcher/42.9.4' }, timeout: timeoutMs },
+        { agent: httpsKeepAliveAgent, headers: { 'User-Agent': 'BlockWay-Launcher/42.9.5' }, timeout: timeoutMs },
         (res) => {
           if (settled || effectiveSignal?.aborted) {
             try { res.destroy(); } catch (_) {}

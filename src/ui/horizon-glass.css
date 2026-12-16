@@ -1834,7 +1834,7 @@ html:root:root[data-theme="prism"] body .hzl-tp-tab.active {
   color: var(--hzl-ink-2);
 }
 
-/* Pure Translucent 3D Character Stage (ZERO app-banner-hero.png Minecraft Wallpaper!) */
+/* Pure Translucent 3D Character Stage (ZERO app-banner-hero.webp Minecraft Wallpaper!) */
 html:root:root body .app-shell .skin-studio-card .webgl-stage-wrap,
 html:root:root body .app-shell .skin-studio-card .webgl-stage-wrap.stage-bg-stars,
 html:root:root body .app-shell .skin-studio-card .webgl-stage-wrap.stage-bg-daylight,
@@ -2272,8 +2272,8 @@ html:root:root[data-theme="prism"] body .hmi-install-btn {
 :root:root body .sidebar-profile-popover,
 :root:root body .modal-dialog-card {
   background: var(--hzl-plate-pop) !important;
-  backdrop-filter: blur(32px) saturate(180%) !important;
-  -webkit-backdrop-filter: blur(32px) saturate(180%) !important;
+  backdrop-filter: blur(16px) saturate(140%) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(140%) !important;
   border: 1px solid var(--hzl-hairline) !important;
   border-radius: 20px !important;
   box-shadow: inset 0 1px 0 var(--hzl-specular), 0 24px 64px rgba(0, 0, 0, 0.42) !important;
@@ -2281,8 +2281,9 @@ html:root:root[data-theme="prism"] body .hmi-install-btn {
 }
 
 :root:root body .modal-backdrop {
-  background: rgba(8, 7, 18, 0.56) !important;
-  backdrop-filter: blur(8px) !important;
+  background: rgba(8, 7, 18, 0.68) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 /* ---------- 10. PURE HORIZON THEME STUDIO POPOVER (#themePickerPopover) ---------- */
@@ -3139,6 +3140,15 @@ html:root:root[data-theme="sakura"] body .app-shell #btnToggleOuterLayer.active 
   min-width: max-content !important;
   padding: 0 8px !important;
   overflow: visible !important;
+}
+
+/* Card layout/style containment for smooth scrolling lists */
+:root:root body .app-shell #modrinthResultsGrid .mod-card,
+:root:root body .app-shell .pack-card,
+:root:root body .app-shell .world-store-card,
+:root:root body .app-shell #tab-servers .srv-card-row,
+:root:root body .app-shell .hzl-world-row {
+  contain: layout style;
 }
 
 /* Reduced Motion Accessibility */

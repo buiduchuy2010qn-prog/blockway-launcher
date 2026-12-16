@@ -784,7 +784,7 @@ const CURATED_SEEDS_VAULT = [
     category: 'survival',
     badge: 'Khởi Đầu Êm Đềm',
     coordsHint: 'Xuất hiện cạnh làng (X: 32, Z: -40)',
-    previewImage: 'worlds-real/sunset.jpg',
+    previewImage: 'worlds-real/sunset.webp',
     description: 'Ngôi làng thảo nguyên nằm trên sườn đồi thoai thoải sát dòng sông lớn, sẵn ruộng lúa và nhà dân làng ngay từ ngày đầu tiên.'
   },
   {
@@ -794,7 +794,7 @@ const CURATED_SEEDS_VAULT = [
     category: 'adventure',
     badge: 'An Toàn Xây Căn Cứ',
     coordsHint: 'Ngay sát điểm xuất hiện (X: 60, Z: 90)',
-    previewImage: 'worlds-real/village.jpg',
+    previewImage: 'worlds-real/village.webp',
     description: 'Quần thể làng rộng lớn trên cao nguyên thoáng đãng, có sẵn Iron Golem tuần tra, lò nung và hẻm núi khoáng sản ngay kế bên.'
   },
   {
@@ -804,7 +804,7 @@ const CURATED_SEEDS_VAULT = [
     category: 'island',
     badge: 'Sinh Tồn Biển Ấm',
     coordsHint: 'Vịnh san hô tại X: 0, Z: 0',
-    previewImage: 'worlds-real/underwater.jpg',
+    previewImage: 'worlds-real/underwater.webp',
     description: 'Vùng biển ấm rực rỡ rạn san hô đa sắc màu cùng đàn cá nhiệt đới, bao quanh bởi xác tàu đắm và di tích đại dương cổ.'
   },
   {
@@ -814,7 +814,7 @@ const CURATED_SEEDS_VAULT = [
     category: 'speedrun',
     badge: 'Speedrun Chuẩn',
     coordsHint: 'Cổng Nether dẫn thẳng rừng Crimson',
-    previewImage: 'worlds-real/nether.jpg',
+    previewImage: 'worlds-real/nether.webp',
     description: 'Hồ dung nham gần Spawn mở cổng thẳng vào rừng đỏ Crimson Forest giàu vàng và Piglin trao đổi Ender Pearl tốc độ cao.'
   },
   {
@@ -824,7 +824,7 @@ const CURATED_SEEDS_VAULT = [
     category: 'survival',
     badge: 'Sinh Tồn Chuẩn',
     coordsHint: 'Thung lũng tại X: 40, Z: -60',
-    previewImage: 'worlds-real/survival.jpg',
+    previewImage: 'worlds-real/survival.webp',
     description: 'Địa hình thung lũng cỏ xanh xen kẽ sườn đồi thoáng rộng, cân bằng tài nguyên gỗ, đá, quặng sắt cho hành trình sinh tồn dài lâu.'
   },
   {
@@ -834,7 +834,7 @@ const CURATED_SEEDS_VAULT = [
     category: 'scenic',
     badge: 'Thử Thách Hardcore',
     coordsHint: 'Đồng bằng mở tại X: -120, Z: 95',
-    previewImage: 'worlds-real/night.jpg',
+    previewImage: 'worlds-real/night.webp',
     description: 'Tầm nhìn chân trời rộng mở dưới bầu trời đêm đầy sao, thích hợp cho thử thách 100 Ngày Hardcore hoặc xây dựng công trình lớn.'
   },
   {

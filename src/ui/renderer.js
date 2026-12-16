@@ -34,11 +34,11 @@ if (typeof window !== 'undefined' && !window.__bwGlobalErrorGuardsBound) {
 }
 function sanitizeCssBgUrl(rawUrl) {
   const s = String(rawUrl || '').trim();
-  if (!s) return 'app-banner-hero.png';
+  if (!s) return 'app-banner-hero.webp';
   if (/^(data:image\/|file:\/\/|https:\/\/)/i.test(s) || /^[A-Za-z0-9._/-]+$/.test(s)) {
     return s.replace(/["'()\\\r\n]/g, (ch) => `%${ch.charCodeAt(0).toString(16).padStart(2, '0')}`);
   }
-  return 'app-banner-hero.png';
+  return 'app-banner-hero.webp';
 }
 
 function setBtnControlLabel(el, text) {
@@ -764,6 +764,10 @@ function switchMainTab(tabId) {
     } else {
       triggerModTabLoad();
     }
+    if (!state._rustStudioHydrated) {
+      state._rustStudioHydrated = true;
+      window.refreshHorizonRustModStudio?.(true);
+    }
   }
   if (targetTab === 'packs' && typeof onPackHubTabShown === 'function') onPackHubTabShown();
   if ((targetTab === 'worlds' || targetTab === 'home') && typeof renderLocalWorlds === 'function') renderLocalWorlds();
@@ -785,6 +789,7 @@ function switchMainTab(tabId) {
     if (typeof window.runDiskJunkScanUI === 'function') window.runDiskJunkScanUI(false);
     if (typeof window.refreshToolsKeyConflictBadge === 'function') window.refreshToolsKeyConflictBadge();
     if (typeof window.refreshPvpAndReplayStates === 'function') window.refreshPvpAndReplayStates();
+    if (typeof window.refreshLocalServerStudioModalUI === 'function') window.refreshLocalServerStudioModalUI();
   }
 }
 window.switchMainTab = switchMainTab;
@@ -941,9 +946,9 @@ function updateSummaryUI() {
   }
   const heroBanner = document.getElementById('heroBanner');
   if (heroBanner) {
-    const wpUrl = state.customWallpaper || 'app-banner-hero.png';
+    const wpUrl = state.customWallpaper || 'app-banner-hero.webp';
     heroBanner.style.backgroundImage = `url("${sanitizeCssBgUrl(wpUrl)}")`;
-    heroBanner.classList.toggle('is-brand-wallpaper', wpUrl === 'app-banner-hero.png');
+    heroBanner.classList.toggle('is-brand-wallpaper', wpUrl === 'app-banner-hero.webp');
     document.querySelectorAll('.wp-chip').forEach((w) => w.classList.toggle('active', w.dataset.wp === wpUrl));
   }
   const javaBadge = document.getElementById('javaReqBadge');
@@ -1207,13 +1212,13 @@ function saveCurrentConfig() {
 
 // v40.8: one place to change the home banner wallpaper (chips, screenshots "Làm Nền", reset) — persisted in config
 function applyHeroWallpaper(url, label = '') {
-  const wpUrl = url && String(url).trim() ? String(url).trim() : 'app-banner-hero.png';
-  state.customWallpaper = wpUrl === 'app-banner-hero.png' ? '' : wpUrl;
+  const wpUrl = url && String(url).trim() ? String(url).trim() : 'app-banner-hero.webp';
+  state.customWallpaper = wpUrl === 'app-banner-hero.webp' ? '' : wpUrl;
   state.customWpLabel = label || '';
   const heroBanner = document.getElementById('heroBanner');
   if (heroBanner) {
     heroBanner.style.backgroundImage = `url("${sanitizeCssBgUrl(wpUrl)}")`;
-    heroBanner.classList.toggle('is-brand-wallpaper', wpUrl === 'app-banner-hero.png');
+    heroBanner.classList.toggle('is-brand-wallpaper', wpUrl === 'app-banner-hero.webp');
   }
   document.querySelectorAll('.wp-chip').forEach((w) => w.classList.toggle('active', w.dataset.wp === wpUrl));
   saveCurrentConfig();
@@ -1717,7 +1722,7 @@ async function checkAndPromptLauncherUpdate(manualClick = false) {
       }
       if (topUpdVer) {
         topUpdVer.textContent = '⚠ Lỗi mạng';
-        setTimeout(() => (topUpdVer.textContent = `v${res?.currentVersion || '42.9.4'}`), 2000);
+        setTimeout(() => (topUpdVer.textContent = `v${res?.currentVersion || '42.9.5'}`), 2000);
       }
     }
     return;
@@ -2772,13 +2777,15 @@ window.addEventListener('DOMContentLoaded', async () => {
   }
   setInterval(async () => {
     if (document.hidden || state.launchPhase === 'playing') return;
+    const activeId = document.querySelector('.main-stage > .tab-panel.active')?.id || '';
+    if (activeId !== 'tab-home' && activeId !== 'tab-play' && activeId !== 'tab-settings') return;
     try {
       const info = await window.aetherAPI.getSystemInfo();
       if (info && info.totalMemGB) {
         updateSystemTelemetryUI(info);
       }
     } catch (_) {}
-  }, 10000);
+  }, 30000);
   const btnRot = document.getElementById('btnToggleRotate');
   if (btnRot) {
     btnRot.onclick = () => {
