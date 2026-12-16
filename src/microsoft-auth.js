@@ -568,6 +568,8 @@ let pendingOtpSession = {
 };
 
 async function callSupabaseRpc(fnName, params = {}, bearerJwt = '') {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
   try {
     const authHeader = bearerJwt && typeof bearerJwt === 'string' && bearerJwt.length > 20
       ? { Authorization: `Bearer ${bearerJwt}` }
@@ -575,7 +577,8 @@ async function callSupabaseRpc(fnName, params = {}, bearerJwt = '') {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fnName}`, {
       method: 'POST',
       headers: getSupabaseHeaders({ Accept: 'application/json', ...authHeader }),
-      body: JSON.stringify(params)
+      body: JSON.stringify(params),
+      ...(controller ? { signal: controller.signal } : {})
     });
     if (res.status === 404) {
       return { rpcUnavailable: true };
@@ -594,6 +597,8 @@ async function callSupabaseRpc(fnName, params = {}, bearerJwt = '') {
     return { rpcUnavailable: true };
   } catch (_) {
     return { rpcUnavailable: true };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 

@@ -84,6 +84,7 @@ contextBridge.exposeInMainWorld('aetherAPI', {
 
   // v40.2 PRO — Bác Sĩ Crash, Đồng Bộ Giỏ Mod, Sao Lưu Thế Giới (.zip) & Thư Viện Ảnh Chụp
   analyzeCrash: (params) => ipcRenderer.invoke('crash:analyze', params),
+  repairLaunchCache: (params) => ipcRenderer.invoke('crash:repair-cache', params),
   autoInstallJava: (major, gameDir) => ipcRenderer.invoke('java:auto-install', { major, gameDir }),
   syncAllModsToVersion: (params) => ipcRenderer.invoke('mods:sync-all', params),
   buildCoopModBasket: (params) => ipcRenderer.invoke('coop:build-basket', params),

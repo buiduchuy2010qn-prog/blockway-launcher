@@ -549,7 +549,15 @@
     const tabsStrip = document.getElementById('hzlHomeTabbedStrip');
     const tabbedPanel = document.getElementById('hzlHomeTabbedPanel');
     if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(() => updateTabbedPanelNotch());
+      let notchRafPending = false;
+      const ro = new ResizeObserver(() => {
+        if (notchRafPending) return;
+        notchRafPending = true;
+        requestAnimationFrame(() => {
+          notchRafPending = false;
+          updateTabbedPanelNotch();
+        });
+      });
       if (tabsStrip) ro.observe(tabsStrip);
       if (tabbedPanel) ro.observe(tabbedPanel);
     }
@@ -677,7 +685,15 @@
       strip.addEventListener('scroll', syncScrollArrows, { passive: true });
       strip.addEventListener('dragstart', (e) => e.preventDefault());
       if (typeof ResizeObserver !== 'undefined') {
-        const ro = new ResizeObserver(syncScrollArrows);
+        let arrowRafPending = false;
+        const ro = new ResizeObserver(() => {
+          if (arrowRafPending) return;
+          arrowRafPending = true;
+          requestAnimationFrame(() => {
+            arrowRafPending = false;
+            syncScrollArrows();
+          });
+        });
         ro.observe(strip);
       }
       window.addEventListener('resize', syncScrollArrows);

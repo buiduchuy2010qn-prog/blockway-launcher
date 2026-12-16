@@ -3,6 +3,7 @@ const path = require('path');
 const os = require('os');
 const fs = require('fs');
 const net = require('net');
+const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
 
@@ -34,7 +35,7 @@ let
   getDefaultGameDir,
   detectJavaPath, downloadPortableJava, setCurseForgeApiKey, checkCurseForgeKey, searchPackHub, getPackHubDetails, installPackHub, importPackFromFile, importPackFromUrl, listPackInstances, deletePackInstance, touchPackInstance, resolveManualDownloads, getInstancesRoot, equipPackInstanceIsland, installQuickIslandPack,
   translateTextToVi, getLocalLanIpAddresses, scanLanWorlds, prepareCoopHostMods,
-  syncAllLocalModsToVersion, buildCoopModBasket, syncCoopModBasket, analyzeMinecraftCrash,
+  syncAllLocalModsToVersion, buildCoopModBasket, syncCoopModBasket, analyzeMinecraftCrash, repairLaunchCache,
   backupLocalWorld, autoBackupModifiedWorlds, listWorldBackups, restoreWorldBackup, deleteWorldBackup, exportWorldZip, importWorldZip,
   listLocalScreenshots, deleteLocalScreenshot,
   previewExportTarget, exportTargetAsMrpack, scanMinecraftJunk, cleanMinecraftJunk,
@@ -99,7 +100,7 @@ function ensureBackendModulesLoaded() {
     getDefaultGameDir,
     detectJavaPath, downloadPortableJava, setCurseForgeApiKey, checkCurseForgeKey, searchPackHub, getPackHubDetails, installPackHub, importPackFromFile, importPackFromUrl, listPackInstances, deletePackInstance, touchPackInstance, resolveManualDownloads, getInstancesRoot, equipPackInstanceIsland, installQuickIslandPack,
     translateTextToVi, getLocalLanIpAddresses, scanLanWorlds, prepareCoopHostMods,
-    syncAllLocalModsToVersion, buildCoopModBasket, syncCoopModBasket, analyzeMinecraftCrash,
+    syncAllLocalModsToVersion, buildCoopModBasket, syncCoopModBasket, analyzeMinecraftCrash, repairLaunchCache,
     backupLocalWorld, autoBackupModifiedWorlds, listWorldBackups, restoreWorldBackup, deleteWorldBackup, exportWorldZip, importWorldZip,
     listLocalScreenshots, deleteLocalScreenshot,
     previewExportTarget, exportTargetAsMrpack, scanMinecraftJunk, cleanMinecraftJunk,
@@ -173,7 +174,37 @@ function getLauncherVersionTitle() {
 let mainWindow;
 let hideOnLaunchSetting = true;
 const configPath = path.join(app.getPath('userData'), 'aether-config-v5.json');
+const configBackupPath = `${configPath}.bak`;
 const playtimePath = path.join(app.getPath('userData'), 'playtime-stats-v1.json');
+
+function sendToRenderer(channel, ...args) {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send(channel, ...args);
+    }
+  } catch (_) {}
+}
+
+function writeFileAtomicMain(filePath, content, options = { encoding: 'utf8', mode: 0o600 }, keepBackup = false) {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}`;
+  try {
+    fs.writeFileSync(tmpPath, content, options);
+    if (keepBackup && fs.existsSync(filePath)) {
+      try { fs.copyFileSync(filePath, `${filePath}.bak`); } catch (_) {}
+    }
+    try {
+      fs.renameSync(tmpPath, filePath);
+    } catch (_) {
+      fs.copyFileSync(tmpPath, filePath);
+      try { fs.unlinkSync(tmpPath); } catch (_) {}
+    }
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
+    throw err;
+  }
+}
 
 function setLauncherGameplayHibernation(win, hibernate, displayHz = 60) {
   if (!win || win.isDestroyed() || !win.webContents || win.webContents.isDestroyed()) return;
@@ -251,6 +282,9 @@ let discordLastTryMs = 0;
 let discordDesiredActivity = null;
 let activeGamePresenceCtx = null;
 let mcGameRunning = false;
+let activeLaunchSeq = 0;
+let activeLaunchSpawned = false;
+let activeLaunchReleaseFn = null;
 
 try {
   if (fs.existsSync(configPath)) {
@@ -500,41 +534,84 @@ function parseOtaManifestEntries(manJson) {
   );
 }
 
-function fetchBinaryBuffer(url, redirects = 3) {
+function getMainHttpMod(urlStr) {
+  const parsed = new URL(urlStr);
+  return parsed.protocol === 'http:' ? http : https;
+}
+
+function isMainRetryableNetErr(err, statusCode = 0) {
+  if ([408, 425, 429, 500, 502, 503, 504].includes(Number(statusCode))) return true;
+  const code = String(err?.code || '').toUpperCase();
+  if (['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'EPIPE', 'ERR_SOCKET_CLOSED'].includes(code)) return true;
+  return /socket hang up|timeout|incomplete|truncated|aborted|HTTP (408|429|50[0234])/i.test(String(err?.message || ''));
+}
+
+function fetchBinaryBufferOnce(url, redirects = 3) {
   return new Promise((resolve, reject) => {
-    const req = https.get(
+    let settled = false;
+    const done = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      fn(val);
+    };
+    let mod;
+    try { mod = getMainHttpMod(url); } catch (e) { return done(reject, e); }
+    const req = mod.get(
       url,
-      { headers: { 'User-Agent': 'BlockWay-Launcher/35.0' }, timeout: 8000 },
+      { headers: { 'User-Agent': 'BlockWay-Launcher/42.9.4' }, timeout: 12000 },
       (res) => {
+        res.on('error', (e) => done(reject, e));
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
           const nextUrl = res.headers.location.startsWith('http')
             ? res.headers.location
             : new URL(res.headers.location, url).toString();
           res.resume();
-          return resolve(fetchBinaryBuffer(nextUrl, redirects - 1));
+          return fetchBinaryBufferOnce(nextUrl, redirects - 1).then((v) => done(resolve, v), (e) => done(reject, e));
         }
         if (res.statusCode !== 200) {
           res.resume();
-          return reject(new Error(`HTTP ${res.statusCode}`));
+          const e = new Error(`HTTP ${res.statusCode}`);
+          e.statusCode = res.statusCode;
+          return done(reject, e);
         }
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
-        res.on('end', () => resolve(Buffer.concat(chunks)));
+        res.on('end', () => {
+          if (res.complete === false) return done(reject, new Error('Incomplete binary stream'));
+          done(resolve, Buffer.concat(chunks));
+        });
       }
     );
-    req.on('error', reject);
+    req.on('error', (e) => done(reject, e));
     req.on('timeout', () => {
-      req.destroy();
-      reject(new Error('Timeout'));
+      const e = new Error('Timeout');
+      e.code = 'ETIMEDOUT';
+      req.destroy(e);
     });
   });
+}
+
+async function fetchBinaryBuffer(url, redirects = 3) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      return await fetchBinaryBufferOnce(url, redirects);
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= 3 || !isMainRetryableNetErr(err, err?.statusCode)) throw err;
+      await new Promise((r) => setTimeout(r, 350 * attempt));
+    }
+  }
+  throw lastErr;
 }
 
 async function ensureAppIconSyncedAndApplied() {
   try {
     const uiDir = path.join(__dirname, 'ui');
     const icoPath = path.join(uiDir, 'app-icon.ico');
-    const bwIcoPath = path.join(uiDir, 'app-icon-blockway-v322.ico');
+    const userDataDir = app.getPath('userData');
+    try { fs.mkdirSync(userDataDir, { recursive: true }); } catch (_) {}
+    const bwIcoPath = path.join(userDataDir, 'app-icon-blockway-v322.ico');
     const pngPath = path.join(uiDir, 'app-logo.png');
     const bannerPath = path.join(uiDir, 'app-banner.png');
     const heroBannerPath = path.join(uiDir, 'app-banner-hero.png');
@@ -592,7 +669,9 @@ async function ensureAppIconSyncedAndApplied() {
 
 function createWindow() {
   const icoPath = path.join(__dirname, 'ui', 'app-icon.ico');
-  const bwIcoPath = path.join(__dirname, 'ui', 'app-icon-blockway-v322.ico');
+  const userDataDir = app.getPath('userData');
+  try { fs.mkdirSync(userDataDir, { recursive: true }); } catch (_) {}
+  const bwIcoPath = path.join(userDataDir, 'app-icon-blockway-v322.ico');
   if (fs.existsSync(icoPath)) {
     try { fs.copyFileSync(icoPath, bwIcoPath); } catch (_) {}
   }
@@ -766,8 +845,8 @@ if (gotSingleInstanceLock) {
           const upRes = await freshEngine.upgradeHorizonEngine({ rootDir: targetGameDir, force: false });
           if (upRes?.upgraded && upRes.commit) {
             const shortCommit = String(upRes.commit).slice(0, 7);
-            mainWindow?.webContents.send('horizon:upgraded', { commit: upRes.commit, shortCommit });
-            mainWindow?.webContents.send('mc:status', `🦀 Đã tự động cập nhật ngầm Nhân BlockWay Rust bản mới nhất (#${shortCommit})!`);
+            sendToRenderer('horizon:upgraded', { commit: upRes.commit, shortCommit });
+            sendToRenderer('mc:status', `🦀 Đã tự động cập nhật ngầm Nhân BlockWay Rust bản mới nhất (#${shortCommit})!`);
           }
         }
       } catch (_) {}
@@ -994,8 +1073,8 @@ function persistRefreshedMsProfile(freshProfile) {
     }
     parsed.msProfile = freshProfile;
     const diskReady = transformConfigSecrets(parsed, encryptSecretForDisk);
-    fs.writeFileSync(configPath, JSON.stringify(diskReady, null, 2), { encoding: 'utf8', mode: 0o600 });
-    mainWindow?.webContents.send('auth:ms-refreshed', freshProfile);
+    writeFileAtomicMain(configPath, JSON.stringify(diskReady, null, 2), { encoding: 'utf8', mode: 0o600 }, true);
+    sendToRenderer('auth:ms-refreshed', freshProfile);
     return true;
   } catch (_) {
     return false;
@@ -1003,12 +1082,16 @@ function persistRefreshedMsProfile(freshProfile) {
 }
 
 ipcMain.handle('cfg:load', async () => {
-  try {
-    if (fs.existsSync(configPath)) {
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      return transformConfigSecrets(parsed, decryptSecretFromDisk);
-    }
-  } catch (_) {}
+  for (const p of [configPath, configBackupPath]) {
+    try {
+      if (fs.existsSync(p)) {
+        const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+        if (parsed && typeof parsed === 'object') {
+          return transformConfigSecrets(parsed, decryptSecretFromDisk);
+        }
+      }
+    } catch (_) {}
+  }
   return null;
 });
 
@@ -1033,7 +1116,7 @@ ipcMain.handle('cfg:save', async (_e, cfg) => {
       }
     }
     const diskReady = transformConfigSecrets(cfg, encryptSecretForDisk);
-    fs.writeFileSync(configPath, JSON.stringify(diskReady, null, 2), { encoding: 'utf8', mode: 0o600 });
+    writeFileAtomicMain(configPath, JSON.stringify(diskReady, null, 2), { encoding: 'utf8', mode: 0o600 }, true);
     return true;
   } catch (_) {
     return false;
@@ -1041,19 +1124,27 @@ ipcMain.handle('cfg:save', async (_e, cfg) => {
 });
 
 ipcMain.handle('playtime:get', async () => {
-  return { ok: true, stats: loadPlaytimeStats() };
+  try {
+    return { ok: true, stats: loadPlaytimeStats() };
+  } catch (err) {
+    return { ok: false, error: err.message, stats: { totalSeconds: 0, sessions: 0, byInstance: {}, byVersion: {} } };
+  }
 });
 
 ipcMain.handle('discord:set-enabled', async (_e, enabled) => {
-  discordRpcEnabled = Boolean(enabled);
-  if (!discordRpcEnabled) {
-    closeDiscordIpc();
-  } else if (activeGamePresenceCtx) {
-    setDiscordPlayingPresence(activeGamePresenceCtx);
-  } else {
-    setDiscordLobbyPresence();
+  try {
+    discordRpcEnabled = Boolean(enabled);
+    if (!discordRpcEnabled) {
+      closeDiscordIpc();
+    } else if (activeGamePresenceCtx) {
+      setDiscordPlayingPresence(activeGamePresenceCtx);
+    } else {
+      setDiscordLobbyPresence();
+    }
+    return { ok: true, enabled: discordRpcEnabled };
+  } catch (err) {
+    return { ok: false, error: err.message };
   }
-  return { ok: true, enabled: discordRpcEnabled };
 });
 
 ipcMain.handle('sys:open-external', async (_e, url) => {
@@ -1256,7 +1347,7 @@ ipcMain.handle('modrinth:search', async (_e, params) => {
 ipcMain.handle('modrinth:install', async (_e, params) => {
   try {
     const res = await installModrinthProject(params || {}, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
     return res;
   } catch (err) {
@@ -1267,7 +1358,7 @@ ipcMain.handle('modrinth:install', async (_e, params) => {
 ipcMain.handle('modrinth:fps-boost', async (_e, params) => {
   try {
     const res = await installFpsBoostPack(params || {}, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
     return res;
   } catch (err) {
@@ -1276,7 +1367,11 @@ ipcMain.handle('modrinth:fps-boost', async (_e, params) => {
 });
 
 ipcMain.handle('addons:list', async (_e, gameDir, folderType) => {
-  return { ok: true, items: listLocalAddons(gameDir, folderType) };
+  try {
+    return { ok: true, items: listLocalAddons(gameDir, folderType) };
+  } catch (err) {
+    return { ok: false, error: err.message, items: [] };
+  }
 });
 
 ipcMain.handle('addons:toggle', async (_e, gameDir, folderType, fileName) => {
@@ -1296,41 +1391,72 @@ ipcMain.handle('addons:delete', async (_e, gameDir, folderType, fileName) => {
 });
 
 ipcMain.handle('worlds:list', async (_e, gameDir) => {
-  return { ok: true, worlds: listLocalWorlds(gameDir, true) };
+  try {
+    return { ok: true, worlds: listLocalWorlds(gameDir, true) };
+  } catch (err) {
+    return { ok: false, error: err.message, worlds: [] };
+  }
 });
 
 ipcMain.handle('mc:open-dir', async (_e, dirPath) => {
-  const target = dirPath && String(dirPath).trim() ? String(dirPath).trim() : getDefaultGameDir();
-  return openDirectorySafely(target, { createIfMissing: true });
+  try {
+    const target = dirPath && String(dirPath).trim() ? String(dirPath).trim() : getDefaultGameDir();
+    return await openDirectorySafely(target, { createIfMissing: true });
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
 });
 
 ipcMain.handle('mc:open-subfolder', async (_e, gameDir, subFolder) => {
-  const root = path.resolve(gameDir && String(gameDir).trim() ? String(gameDir).trim() : getDefaultGameDir());
-  if (isUncNetworkPath(root)) throw new Error('Đường dẫn không hợp lệ.');
-  const cleanSub = String(subFolder || '').replace(/^[\\/]+/, '');
-  const target = cleanSub ? path.resolve(root, cleanSub) : root;
-  const rel = path.relative(root, target);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new Error('Đường dẫn thư mục con không hợp lệ.');
+  try {
+    const root = path.resolve(gameDir && String(gameDir).trim() ? String(gameDir).trim() : getDefaultGameDir());
+    if (isUncNetworkPath(root)) return { ok: false, error: 'Đường dẫn không hợp lệ.' };
+    const cleanSub = String(subFolder || '').replace(/^[\\/]+/, '');
+    const target = cleanSub ? path.resolve(root, cleanSub) : root;
+    const rel = path.relative(root, target);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      return { ok: false, error: 'Đường dẫn thư mục con không hợp lệ.' };
+    }
+    return await openDirectorySafely(target, { createIfMissing: true });
+  } catch (err) {
+    return { ok: false, error: err.message };
   }
-  return openDirectorySafely(target, { createIfMissing: true });
 });
 
 ipcMain.handle('mc:force-kill', async () => {
-  forceKillMinecraft();
-  setLauncherGameplayHibernation(mainWindow, false);
-  if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+  try {
+    const wasSpawned = activeLaunchSpawned;
+    activeLaunchSeq += 1;
+    activeLaunchSpawned = false;
+    mcGameRunning = false;
+    if (typeof activeLaunchReleaseFn === 'function') {
+      try { activeLaunchReleaseFn(); } catch (_) {}
+      activeLaunchReleaseFn = null;
+    }
+    if (typeof forceKillMinecraft === 'function') {
+      forceKillMinecraft({ onlyTracked: !wasSpawned, markManual: true });
+    }
+    if (discordRpcEnabled) setDiscordLobbyPresence();
+    setLauncherGameplayHibernation(mainWindow, false);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    return { ok: true };
+  } catch (err) {
+    mcGameRunning = false;
+    activeLaunchSpawned = false;
+    return { ok: false, error: err.message };
   }
-  return { ok: true };
 });
 
 ipcMain.handle('mc:launch', async (_e, config) => {
   if (mcGameRunning) {
     return { ok: false, error: 'Minecraft đang chạy rồi — hãy đóng cửa sổ game hiện tại trước khi mở mới.' };
   }
+  const myLaunchSeq = ++activeLaunchSeq;
+  const launchAbortController = new AbortController();
   let launchPowerSaveId = null;
   let playtimeTimer = null;
   const clearPlaytimeTimer = () => {
@@ -1349,6 +1475,14 @@ ipcMain.handle('mc:launch', async (_e, config) => {
       launchPowerSaveId = null;
     }
   };
+  const releaseLaunchResources = () => {
+    if (!launchAbortController.signal.aborted) {
+      try { launchAbortController.abort(); } catch (_) {}
+    }
+    clearPlaytimeTimer();
+    releasePowerSave();
+  };
+  activeLaunchReleaseFn = releaseLaunchResources;
   try {
     // v42.5: reuse lazy-loaded engine & prevent OS AppNap/battery suspension during launch/gameplay
     const freshEngine = ensureBackendModulesLoaded();
@@ -1356,11 +1490,12 @@ ipcMain.handle('mc:launch', async (_e, config) => {
       launchPowerSaveId = powerSaveBlocker.start('prevent-app-suspension');
     } catch (_) {}
     mcGameRunning = true;
+    activeLaunchSpawned = false;
     hideOnLaunchSetting = config.hideLauncherOnPlay !== false;
     // v40.8 PRO "Mượt Êm": detect the monitor refresh rate so FPS is capped to what the screen can actually show
     try {
       const { screen } = require('electron');
-      const disp = mainWindow ? screen.getDisplayMatching(mainWindow.getBounds()) : screen.getPrimaryDisplay();
+      const disp = (mainWindow && !mainWindow.isDestroyed()) ? screen.getDisplayMatching(mainWindow.getBounds()) : screen.getPrimaryDisplay();
       config.displayHz = Math.round(Number(disp?.displayFrequency) || 0);
     } catch (_) {}
     const sessionStartMs = Date.now();
@@ -1377,32 +1512,41 @@ ipcMain.handle('mc:launch', async (_e, config) => {
     });
 
     playtimeTimer = setInterval(() => {
+      if (myLaunchSeq !== activeLaunchSeq) {
+        clearPlaytimeTimer();
+        return;
+      }
       const now = Date.now();
       const deltaSec = Math.floor((now - lastPlaytimeCheckpointMs) / 1000);
       if (deltaSec >= 30) {
         lastPlaytimeCheckpointMs += deltaSec * 1000;
         const stats = recordPlaytimeDelta(deltaSec, { instanceSlug, mcVersion: config.mcVersion, isFinal: false });
-        mainWindow?.webContents.send('playtime:updated', stats);
+        sendToRenderer('playtime:updated', stats);
       }
     }, 60000);
 
     await freshEngine.launchMinecraft(config, {
-      onProgress: (p) => mainWindow?.webContents.send('mc:progress', p),
-      onLog: (line) => mainWindow?.webContents.send('mc:log', line),
-      onStatus: (st) => mainWindow?.webContents.send('mc:status', st),
+      signal: launchAbortController.signal,
+      isCancelled: () => myLaunchSeq !== activeLaunchSeq || launchAbortController.signal.aborted,
+      onProgress: (p) => { if (myLaunchSeq === activeLaunchSeq) sendToRenderer('mc:progress', p); },
+      onLog: (line) => { if (myLaunchSeq === activeLaunchSeq) sendToRenderer('mc:log', line); },
+      onStatus: (st) => { if (myLaunchSeq === activeLaunchSeq) sendToRenderer('mc:status', st); },
       onMsProfileRefreshed: (freshProfile) => persistRefreshedMsProfile(freshProfile),
       onCoopEvent: (ev) => {
+        if (myLaunchSeq !== activeLaunchSeq) return;
         const localIps = getLocalLanIpAddresses();
-        mainWindow?.webContents.send('mc:coop-event', { ...ev, localIps });
+        sendToRenderer('mc:coop-event', { ...ev, localIps });
       },
       onGameWindowReady: () => {
-        mainWindow?.webContents.send('mc:game-ready', { hibernated: hideOnLaunchSetting });
+        if (myLaunchSeq !== activeLaunchSeq) return;
+        activeLaunchSpawned = true;
+        sendToRenderer('mc:game-ready', { hibernated: hideOnLaunchSetting });
         if (hideOnLaunchSetting && mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.minimize();
           setLauncherGameplayHibernation(mainWindow, true, config.displayHz);
         }
         const trimTimer = setTimeout(() => {
-          if (!mcGameRunning) return;
+          if (!mcGameRunning || myLaunchSeq !== activeLaunchSeq) return;
           if (global.gc) {
             try { global.gc(); } catch (_) {}
           }
@@ -1410,9 +1554,14 @@ ipcMain.handle('mc:launch', async (_e, config) => {
         trimTimer.unref?.();
       },
       onClose: (code) => {
-        releasePowerSave();
+        releaseLaunchResources();
+        if (myLaunchSeq !== activeLaunchSeq) {
+          // Stale launch was manually cancelled/replaced — never clobber a newer session or pop Crash Doctor
+          return;
+        }
+        activeLaunchReleaseFn = null;
+        activeLaunchSpawned = false;
         mcGameRunning = false;
-        clearPlaytimeTimer();
         const remSec = Math.max(0, Math.round((Date.now() - lastPlaytimeCheckpointMs) / 1000));
         const finalStats = recordPlaytimeDelta(remSec, { instanceSlug, mcVersion: config.mcVersion, isFinal: true });
         if (discordRpcEnabled) setDiscordLobbyPresence();
@@ -1423,8 +1572,8 @@ ipcMain.handle('mc:launch', async (_e, config) => {
           mainWindow.show();
           mainWindow.focus();
         }
-        mainWindow?.webContents.send('playtime:updated', finalStats);
-        mainWindow?.webContents.send('mc:close', code);
+        sendToRenderer('playtime:updated', finalStats);
+        sendToRenderer('mc:close', code);
 
         setImmediate(() => {
           try {
@@ -1440,8 +1589,8 @@ ipcMain.handle('mc:launch', async (_e, config) => {
               }).then((upRes) => {
                 if (upRes?.upgraded && upRes.commit) {
                   const shortCommit = String(upRes.commit).slice(0, 7);
-                  mainWindow?.webContents.send('horizon:upgraded', { commit: upRes.commit, shortCommit });
-                  mainWindow?.webContents.send('mc:status', `🦀 Đã hoàn tất cập nhật ngầm Nhân BlockWay Rust (#${shortCommit})!`);
+                  sendToRenderer('horizon:upgraded', { commit: upRes.commit, shortCommit });
+                  sendToRenderer('mc:status', `🦀 Đã hoàn tất cập nhật ngầm Nhân BlockWay Rust (#${shortCommit})!`);
                 }
               }).catch(() => {});
             }
@@ -1453,20 +1602,29 @@ ipcMain.handle('mc:launch', async (_e, config) => {
             try {
               const autoRes = freshEngine.autoBackupModifiedWorlds(config.gameDir, sessionStartMs, 3);
               if (autoRes?.ok && Array.isArray(autoRes.backedUp) && autoRes.backedUp.length > 0) {
-                mainWindow?.webContents.send('worlds:auto-backed-up', autoRes);
+                sendToRenderer('worlds:auto-backed-up', autoRes);
               }
             } catch (_) {}
           });
         }
       }
     });
+    if (myLaunchSeq === activeLaunchSeq) {
+      activeLaunchSpawned = true;
+    }
     return { ok: true };
   } catch (err) {
-    clearPlaytimeTimer();
-    releasePowerSave();
-    mcGameRunning = false;
-    setLauncherGameplayHibernation(mainWindow, false, config?.displayHz);
-    if (discordRpcEnabled) setDiscordLobbyPresence();
+    releaseLaunchResources();
+    if (myLaunchSeq === activeLaunchSeq) {
+      activeLaunchReleaseFn = null;
+      activeLaunchSpawned = false;
+      mcGameRunning = false;
+      setLauncherGameplayHibernation(mainWindow, false, config?.displayHz);
+      if (discordRpcEnabled) setDiscordLobbyPresence();
+    }
+    if (err?.code === 'LAUNCH_CANCELLED' || myLaunchSeq !== activeLaunchSeq) {
+      return { ok: false, canceled: true, error: 'Đã hủy khởi động Minecraft.' };
+    }
     return { ok: false, error: err.message };
   }
 });
@@ -1483,51 +1641,104 @@ function compareSemver(a, b) {
   return 0;
 }
 
-function fetchJsonSimple(url, redirects = 3) {
+function fetchJsonSimpleOnce(url, redirects = 3) {
   return new Promise((resolve, reject) => {
-    const req = https.get(
+    let settled = false;
+    const done = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      fn(val);
+    };
+    let mod;
+    try { mod = getMainHttpMod(url); } catch (e) { return done(reject, e); }
+    const req = mod.get(
       url,
-      { headers: { 'User-Agent': 'BlockWay-Updater/35.0' }, timeout: 8000 },
+      { headers: { 'User-Agent': 'BlockWay-Updater/42.9.4' }, timeout: 10000 },
       (res) => {
+        res.on('error', (e) => done(reject, e));
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects > 0) {
           const nextUrl = res.headers.location.startsWith('http')
             ? res.headers.location
             : new URL(res.headers.location, url).toString();
           res.resume();
-          return fetchJsonSimple(nextUrl, redirects - 1).then(resolve).catch(reject);
+          return fetchJsonSimpleOnce(nextUrl, redirects - 1).then((v) => done(resolve, v), (e) => done(reject, e));
         }
         if (res.statusCode !== 200) {
           res.resume();
-          return reject(new Error(`HTTP ${res.statusCode}`));
+          const e = new Error(`HTTP ${res.statusCode}`);
+          e.statusCode = res.statusCode;
+          return done(reject, e);
         }
-        let raw = '';
-        res.on('data', (c) => (raw += c));
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
         res.on('end', () => {
-          try { resolve(JSON.parse(String(raw || '').replace(/^\uFEFF/, ''))); } catch (e) { reject(e); }
+          if (res.complete === false) return done(reject, new Error('Incomplete response'));
+          try {
+            const raw = Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '');
+            done(resolve, JSON.parse(raw));
+          } catch (e) {
+            done(reject, e);
+          }
         });
       }
     );
-    req.on('error', reject);
+    req.on('error', (e) => done(reject, e));
     req.on('timeout', () => {
-      req.destroy();
-      reject(new Error('Timeout'));
+      const e = new Error('Timeout');
+      e.code = 'ETIMEDOUT';
+      req.destroy(e);
     });
   });
 }
 
-function downloadWithProgress(url, destPath, onPct, redirects = 3) {
+async function fetchJsonSimple(url, redirects = 3) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      return await fetchJsonSimpleOnce(url, redirects);
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= 3 || !isMainRetryableNetErr(err, err?.statusCode)) throw err;
+      await new Promise((r) => setTimeout(r, 350 * attempt));
+    }
+  }
+  throw lastErr;
+}
+
+function downloadWithProgressOnce(url, destPath, onPct, redirects = 3) {
   return new Promise((resolve, reject) => {
     let activeFile = null;
     let activeRes = null;
     let settled = false;
+    const partPath = `${destPath}.part.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}`;
     const cleanupAndUnlink = (cb) => {
+      let doneUnlink = false;
+      const runUnlink = () => {
+        if (doneUnlink) return;
+        doneUnlink = true;
+        fs.unlink(partPath, () => cb());
+      };
       if (activeFile) {
         const f = activeFile;
         activeFile = null;
-        try { f.destroy(); } catch (_) {}
-        fs.unlink(destPath, () => cb());
+        if (f.closed) {
+          runUnlink();
+        } else {
+          const fallbackTimer = setTimeout(runUnlink, 1000);
+          fallbackTimer.unref?.();
+          try {
+            f.once('close', () => {
+              clearTimeout(fallbackTimer);
+              runUnlink();
+            });
+            f.destroy();
+          } catch (_) {
+            clearTimeout(fallbackTimer);
+            runUnlink();
+          }
+        }
       } else {
-        fs.unlink(destPath, () => cb());
+        runUnlink();
       }
     };
     const fail = (err) => {
@@ -1537,9 +1748,11 @@ function downloadWithProgress(url, destPath, onPct, redirects = 3) {
       try { req?.destroy(); } catch (_) {}
       cleanupAndUnlink(() => reject(err));
     };
-    const req = https.get(
+    let mod;
+    try { mod = getMainHttpMod(url); } catch (e) { return reject(e); }
+    const req = mod.get(
       url,
-      { headers: { 'User-Agent': 'BlockWay-Updater/42.8.0' }, timeout: 15000 },
+      { headers: { 'User-Agent': 'BlockWay-Updater/42.9.4' }, timeout: 20000 },
       (res) => {
         activeRes = res;
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
@@ -1548,21 +1761,26 @@ function downloadWithProgress(url, destPath, onPct, redirects = 3) {
             : new URL(res.headers.location, url).toString();
           res.resume();
           settled = true;
-          return downloadWithProgress(nextUrl, destPath, onPct, redirects - 1).then(resolve).catch(reject);
+          return downloadWithProgressOnce(nextUrl, destPath, onPct, redirects - 1).then(resolve).catch(reject);
         }
         if (res.statusCode !== 200) {
           res.resume();
           if (!settled) {
             settled = true;
-            reject(new Error(`HTTP ${res.statusCode}`));
+            const e = new Error(`HTTP ${res.statusCode}`);
+            e.statusCode = res.statusCode;
+            reject(e);
           }
           return;
         }
         const total = parseInt(res.headers['content-length'] || '0', 10);
         let received = 0;
-        const file = fs.createWriteStream(destPath);
+        let resEnded = false;
+        const file = fs.createWriteStream(partPath);
         activeFile = file;
         res.on('error', fail);
+        res.on('aborted', () => fail(new Error('Download aborted')));
+        res.on('end', () => { resEnded = true; });
         file.on('error', fail);
         res.on('data', (chunk) => {
           received += chunk.length;
@@ -1572,18 +1790,48 @@ function downloadWithProgress(url, destPath, onPct, redirects = 3) {
         });
         res.pipe(file);
         file.on('finish', () => {
-          file.close(() => {
-            if (!settled) {
+          file.close((closeErr) => {
+            activeFile = null;
+            if (settled) return;
+            if (closeErr) return fail(closeErr);
+            if (!resEnded || res.complete === false || (total > 0 && received < total)) {
+              return fail(new Error('Download incomplete'));
+            }
+            try {
+              try { fs.renameSync(partPath, destPath); } catch (_) {
+                fs.copyFileSync(partPath, destPath);
+                try { fs.unlinkSync(partPath); } catch (_) {}
+              }
               settled = true;
               resolve();
+            } catch (mvErr) {
+              fail(mvErr);
             }
           });
         });
       }
     );
     req.on('error', fail);
-    req.on('timeout', () => fail(new Error('Timeout')));
+    req.on('timeout', () => {
+      const tErr = new Error('Timeout');
+      tErr.code = 'ETIMEDOUT';
+      fail(tErr);
+    });
   });
+}
+
+async function downloadWithProgress(url, destPath, onPct, redirects = 3) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      return await downloadWithProgressOnce(url, destPath, onPct, redirects);
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= 3 || !isMainRetryableNetErr(err, err?.statusCode)) throw err;
+      await new Promise((r) => setTimeout(r, 400 * attempt));
+    }
+  }
+  throw lastErr;
 }
 
 async function resolveGitHubRepoAndRef() {
@@ -1776,7 +2024,7 @@ ipcMain.handle('updater:install-now', async (_e, downloadUrl, latestVersion) => 
         : path.join(portableDir, `BlockWay.Launcher-Portable-${safeVer}.exe`);
       const tmpBin = `${newBin}.download`;
       await downloadWithProgress(parsedUrl.toString(), tmpBin, (pct) => {
-        mainWindow?.webContents.send('updater:progress', Math.min(99, pct));
+        sendToRenderer('updater:progress', Math.min(99, pct));
       });
       if (!fs.existsSync(tmpBin) || fs.statSync(tmpBin).size < 5 * 1024 * 1024) {
         try { fs.rmSync(tmpBin, { force: true }); } catch (_) {}
@@ -1787,7 +2035,7 @@ ipcMain.handle('updater:install-now', async (_e, downloadUrl, latestVersion) => 
       if (process.platform !== 'win32') {
         try { fs.chmodSync(newBin, 0o755); } catch (_) {}
       }
-      mainWindow?.webContents.send('updater:progress', 100);
+      sendToRenderer('updater:progress', 100);
       const { spawn } = require('child_process');
       setTimeout(() => {
         try {
@@ -1861,7 +2109,7 @@ ipcMain.handle('updater:install-now', async (_e, downloadUrl, latestVersion) => 
           try {
             const diskBuf = fs.readFileSync(localFile);
             if (sha256MatchesExpected(diskBuf, expectedSha, rel)) {
-              mainWindow?.webContents.send('updater:progress', Math.round(((i + 1) / entriesToProcess.length) * 95));
+              sendToRenderer('updater:progress', Math.round(((i + 1) / entriesToProcess.length) * 95));
               continue;
             }
           } catch (_) {}
@@ -1886,7 +2134,7 @@ ipcMain.handle('updater:install-now', async (_e, downloadUrl, latestVersion) => 
           }
         }
         stagedFiles.push({ rel, buf, targetFile: localFile });
-        mainWindow?.webContents.send('updater:progress', Math.round(((i + 1) / entriesToProcess.length) * 95));
+        sendToRenderer('updater:progress', Math.round(((i + 1) / entriesToProcess.length) * 95));
       }
       // v40.8: keep the local ota-manifest.json in sync so the next update only downloads what changed
       if (manifestBuf) {
@@ -1913,7 +2161,7 @@ ipcMain.handle('updater:install-now', async (_e, downloadUrl, latestVersion) => 
         }
         throw writeErr;
       }
-      mainWindow?.webContents.send('updater:progress', 100);
+      sendToRenderer('updater:progress', 100);
 
       setTimeout(() => {
         app.relaunch();
@@ -1935,7 +2183,7 @@ ipcMain.handle('updater:install-now', async (_e, downloadUrl, latestVersion) => 
       const ext = /\.deb$/i.test(parsedUrl.pathname) ? 'deb' : 'AppImage';
       const targetLinuxBin = path.join(dlDir, `BlockWay.Launcher-Linux-${safeVer}.${ext}`);
       await downloadWithProgress(parsedUrl.toString(), targetLinuxBin, (pct) => {
-        mainWindow?.webContents.send('updater:progress', pct);
+        sendToRenderer('updater:progress', pct);
       });
       if (ext === 'AppImage') {
         try { fs.chmodSync(targetLinuxBin, 0o755); } catch (_) {}
@@ -1954,7 +2202,7 @@ ipcMain.handle('updater:install-now', async (_e, downloadUrl, latestVersion) => 
     }
     const tempExe = path.join(os.tmpdir(), `BlockWay-Setup-${safeVer}.exe`);
     await downloadWithProgress(parsedUrl.toString(), tempExe, (pct) => {
-      mainWindow?.webContents.send('updater:progress', pct);
+      sendToRenderer('updater:progress', pct);
     });
     const currentExe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
     const installDir = path.dirname(currentExe);
@@ -2003,7 +2251,7 @@ function resolveUserGameDir(gameDir) {
 }
 
 function sendPackProgress(p) {
-  mainWindow?.webContents.send('packs:progress', p);
+  sendToRenderer('packs:progress', p);
 }
 
 ipcMain.handle('packs:search', async (_e, params) => {
@@ -2205,8 +2453,8 @@ ipcMain.handle('horizon:prepare', async (_e, options) => {
     return await ensureHorizonEnginePrepared({
       rootDir,
       callbacks: {
-        onStatus: (msg) => mainWindow?.webContents.send('mc:status', msg),
-        onProgress: (p) => mainWindow?.webContents.send('mc:progress', p)
+        onStatus: (msg) => sendToRenderer('mc:status', msg),
+        onProgress: (p) => sendToRenderer('mc:progress', p)
       }
     });
   } catch (err) {
@@ -2222,8 +2470,8 @@ ipcMain.handle('horizon:upgrade', async (_e, options = {}) => {
       rootDir,
       force,
       callbacks: {
-        onStatus: (msg) => mainWindow?.webContents.send('mc:status', msg),
-        onProgress: (p) => mainWindow?.webContents.send('mc:progress', p)
+        onStatus: (msg) => sendToRenderer('mc:status', msg),
+        onProgress: (p) => sendToRenderer('mc:progress', p)
       }
     });
   } catch (err) {
@@ -2240,8 +2488,8 @@ ipcMain.handle('horizon:port-jars', async (_e, options = {}) => {
       scanModsDir: Boolean(options?.scanModsDir),
       autoEnable: options?.autoEnable !== false,
       callbacks: {
-        onStatus: (msg) => mainWindow?.webContents.send('mc:status', msg),
-        onProgress: (p) => mainWindow?.webContents.send('mc:progress', p)
+        onStatus: (msg) => sendToRenderer('mc:status', msg),
+        onProgress: (p) => sendToRenderer('mc:progress', p)
       }
     });
   } catch (err) {
@@ -2265,8 +2513,8 @@ ipcMain.handle('horizon:pick-jars', async (_e, options = {}) => {
       jarPaths: picked.filePaths,
       autoEnable: options?.autoEnable !== false,
       callbacks: {
-        onStatus: (msg) => mainWindow?.webContents.send('mc:status', msg),
-        onProgress: (p) => mainWindow?.webContents.send('mc:progress', p)
+        onStatus: (msg) => sendToRenderer('mc:status', msg),
+        onProgress: (p) => sendToRenderer('mc:progress', p)
       }
     });
   } catch (err) {
@@ -2283,8 +2531,8 @@ ipcMain.handle('horizon:port-pack', async (_e, options = {}) => {
       autoEnable: options?.autoEnable !== false,
       onlyIfUnported: Boolean(options?.onlyIfUnported),
       callbacks: {
-        onStatus: (msg) => mainWindow?.webContents.send('mc:status', msg),
-        onProgress: (p) => mainWindow?.webContents.send('mc:progress', p)
+        onStatus: (msg) => sendToRenderer('mc:status', msg),
+        onProgress: (p) => sendToRenderer('mc:progress', p)
       }
     });
   } catch (err) {
@@ -2307,7 +2555,7 @@ ipcMain.handle('horizon:pick-pack', async (_e, options = {}) => {
     if (options?.importAsInstance) {
       const imp = await importPackFromFile(
         { filePath: chosenPack, gameDir: options?.rootDir || options?.gameDir || '' },
-        (p) => mainWindow?.webContents.send('packs:progress', p)
+        (p) => sendToRenderer('packs:progress', p)
       );
       if (!imp?.ok || !imp?.instance?.dir) {
         return imp || { ok: false, error: 'Không thể nhập gói Modpack.' };
@@ -2318,8 +2566,8 @@ ipcMain.handle('horizon:pick-pack', async (_e, options = {}) => {
         rootDir: options?.rootDir || options?.gameDir || '',
         autoEnable: true,
         callbacks: {
-          onStatus: (msg) => mainWindow?.webContents.send('mc:status', msg),
-          onProgress: (p) => mainWindow?.webContents.send('mc:progress', p)
+          onStatus: (msg) => sendToRenderer('mc:status', msg),
+          onProgress: (p) => sendToRenderer('mc:progress', p)
         }
       });
       return { ...ported, ok: Boolean(ported?.ok), instance: imp.instance };
@@ -2330,8 +2578,8 @@ ipcMain.handle('horizon:pick-pack', async (_e, options = {}) => {
       rootDir: options?.rootDir || '',
       autoEnable: options?.autoEnable !== false,
       callbacks: {
-        onStatus: (msg) => mainWindow?.webContents.send('mc:status', msg),
-        onProgress: (p) => mainWindow?.webContents.send('mc:progress', p)
+        onStatus: (msg) => sendToRenderer('mc:status', msg),
+        onProgress: (p) => sendToRenderer('mc:progress', p)
       }
     });
   } catch (err) {
@@ -2462,7 +2710,7 @@ ipcMain.handle('migrate:import', async (_e, params) => {
   try {
     const freshEngine = require('./launcher-engine');
     const res = freshEngine.importFromExternalLauncher(params || {}, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
     return res;
   } catch (err) {
@@ -2507,7 +2755,7 @@ ipcMain.handle('coop:scan-lan', async (_e, timeoutMs) => {
 ipcMain.handle('coop:prepare-host', async (_e, params) => {
   try {
     return await prepareCoopHostMods(params || {}, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
   } catch (err) {
     return { ok: false, error: err.message };
@@ -2554,10 +2802,18 @@ ipcMain.handle('crash:analyze', async (_e, params) => {
   }
 });
 
+ipcMain.handle('crash:repair-cache', async (_e, params) => {
+  try {
+    return repairLaunchCache(params || {});
+  } catch (err) {
+    return { ok: false, error: err.message, removed: [], quarantinedMods: [], totalFixed: 0 };
+  }
+});
+
 ipcMain.handle('packs:quick-island', async (_e, params) => {
   try {
     return await installQuickIslandPack(params || {}, (p) => {
-      mainWindow?.webContents.send('packs:progress', p);
+      sendToRenderer('packs:progress', p);
     });
   } catch (err) {
     return { ok: false, error: err.message };
@@ -2571,7 +2827,7 @@ ipcMain.handle('packs:equip-island', async (_e, params) => {
       instanceDir: params?.dir || params?.instanceDir,
       mode: params?.mode || 'skyblock'
     }, (p) => {
-      mainWindow?.webContents.send('packs:progress', p);
+      sendToRenderer('packs:progress', p);
     });
   } catch (err) {
     return { ok: false, error: err.message };
@@ -2583,7 +2839,7 @@ ipcMain.handle('java:auto-install', async (_e, payload) => {
     const major = typeof payload === 'number' ? payload : (Number(payload?.major) || 21);
     const gameDir = (typeof payload === 'object' && payload?.gameDir) ? payload.gameDir : getDefaultGameDir();
     const javaPath = await downloadPortableJava(gameDir, major, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
     if (!javaPath) {
       return { ok: false, error: `Không thể tự động tải hoặc giải nén Java ${major} 64-bit.` };
@@ -2597,7 +2853,7 @@ ipcMain.handle('java:auto-install', async (_e, payload) => {
 ipcMain.handle('mods:sync-all', async (_e, params) => {
   try {
     return await syncAllLocalModsToVersion(params || {}, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
   } catch (err) {
     return { ok: false, error: err.message };
@@ -2615,7 +2871,7 @@ ipcMain.handle('coop:build-basket', async (_e, params) => {
 ipcMain.handle('coop:sync-basket', async (_e, params) => {
   try {
     return await syncCoopModBasket(params || {}, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
   } catch (err) {
     return { ok: false, error: err.message };
@@ -2673,7 +2929,7 @@ ipcMain.handle('coop:import-basket-file', async (_e, params) => {
       modBasket,
       localSkins
     }, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
     return {
       ...syncRes,
@@ -2840,7 +3096,7 @@ ipcMain.handle('packs:export-mrpack', async (_e, params = {}) => {
       ...params,
       destFilePath: saveRes.filePath
     }, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
     if (out?.ok && params.revealInExplorer !== false) {
       try { shell.showItemInFolder(saveRes.filePath); } catch (_) {}
@@ -2898,7 +3154,7 @@ ipcMain.handle('tweaker:resolve-keys', async (_e, params = {}) => {
 ipcMain.handle('tweaker:fullbright', async (_e, params = {}) => {
   try {
     return await toggleFullbrightPack(params || {}, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
   } catch (err) {
     return { ok: false, error: err.message };
@@ -2916,7 +3172,7 @@ ipcMain.handle('addons:check-updates', async (_e, params = {}) => {
 ipcMain.handle('addons:update', async (_e, params = {}) => {
   try {
     return await updateLocalAddons(params || {}, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
   } catch (err) {
     return { ok: false, error: err.message, updated: [], failed: [] };
@@ -2942,7 +3198,7 @@ ipcMain.handle('worldstore:search', async (_e, params = {}) => {
 ipcMain.handle('worldstore:install', async (_e, params = {}) => {
   try {
     return await installStoreWorldOrDatapack(params || {}, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
   } catch (err) {
     return { ok: false, error: err.message };
@@ -2968,7 +3224,7 @@ ipcMain.handle('worlds:datapack-delete', async (_e, { gameDir, worldNameOrPath, 
 ipcMain.handle('coop:install-combo', async (_e, params = {}) => {
   try {
     return await installCoopComboPack(params || {}, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
   } catch (err) {
     return { ok: false, error: err.message, installed: [] };
@@ -3006,7 +3262,7 @@ ipcMain.handle('skins:apply-online', async (_e, params = {}) => {
 ipcMain.handle('skins:install-friend-sync', async (_e, params = {}) => {
   try {
     return await installFriendSkinSyncPack(params || {}, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
   } catch (err) {
     return { ok: false, error: err.message, installed: [] };
@@ -3024,7 +3280,7 @@ ipcMain.handle('pvp:state', async (_e, params = {}) => {
 ipcMain.handle('pvp:toggle', async (_e, params = {}) => {
   try {
     return await togglePvpClientMode(params || {}, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
   } catch (err) {
     return { ok: false, error: err.message };
@@ -3058,7 +3314,7 @@ ipcMain.handle('worlds:seeds-vault', async () => {
 ipcMain.handle('worlds:create-quick', async (_e, params = {}) => {
   try {
     return await createStandaloneQuickWorld(params || {}, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
   } catch (err) {
     return { ok: false, error: err.message };
@@ -3076,7 +3332,7 @@ ipcMain.handle('replay:status', async (_e, params = {}) => {
 ipcMain.handle('replay:install', async (_e, params = {}) => {
   try {
     return await installReplayStudioPack(params || {}, (st) => {
-      mainWindow?.webContents.send('mc:status', st);
+      sendToRenderer('mc:status', st);
     });
   } catch (err) {
     return { ok: false, error: err.message, installed: [] };
@@ -3235,7 +3491,7 @@ ipcMain.handle('optifine:install-parity', async (_e, params = {}) => {
   try {
     return await installOptifineParityPack(
       { ...(params || {}), gameDir: resolveUserGameDir(params?.gameDir) },
-      (st) => { mainWindow?.webContents.send('mc:status', st); }
+      (st) => { sendToRenderer('mc:status', st); }
     );
   } catch (err) {
     return { ok: false, error: err.message, installed: [] };
@@ -3278,7 +3534,7 @@ ipcMain.handle('optifine:handle-jar', async (_e, params = {}) => {
         await ensureVanillaBaseForOptifine(
           resolvedGameDir,
           targetMc,
-          (st) => { mainWindow?.webContents.send('mc:status', st); }
+          (st) => { sendToRenderer('mc:status', st); }
         );
       }
       const { spawn } = require('child_process');
@@ -3407,10 +3663,10 @@ ipcMain.handle('localServer:start', async (_e, params = {}) => {
     return await startLocalHeadlessServer(
       { ...(params || {}), gameDir: resolveUserGameDir(params?.gameDir) },
       {
-        onLog: (line) => { mainWindow?.webContents.send('localServer:log', line); },
-        onStatus: (st) => { mainWindow?.webContents.send('mc:status', st); },
-        onProgress: (p) => { mainWindow?.webContents.send('mc:progress', p); },
-        onStateChange: (st) => { mainWindow?.webContents.send('localServer:state', st); }
+        onLog: (line) => { sendToRenderer('localServer:log', line); },
+        onStatus: (st) => { sendToRenderer('mc:status', st); },
+        onProgress: (p) => { sendToRenderer('mc:progress', p); },
+        onStateChange: (st) => { sendToRenderer('localServer:state', st); }
       }
     );
   } catch (err) {
@@ -3453,7 +3709,7 @@ ipcMain.handle('visualBoost:toggle', async (_e, params = {}) => {
   try {
     return await toggleVisualBoostPack(
       { ...(params || {}), gameDir: resolveUserGameDir(params?.gameDir) },
-      (st) => { mainWindow?.webContents.send('mc:status', st); }
+      (st) => { sendToRenderer('mc:status', st); }
     );
   } catch (err) {
     return { ok: false, error: err.message };
@@ -3534,7 +3790,7 @@ ipcMain.handle('worldgenBoost:install', async (_e, params = {}) => {
   try {
     return await installWorldgenBoostPack(
       { ...(params || {}), gameDir: resolveUserGameDir(params?.gameDir) },
-      (st) => { mainWindow?.webContents.send('mc:status', st); }
+      (st) => { sendToRenderer('mc:status', st); }
     );
   } catch (err) {
     return { ok: false, error: err.message };

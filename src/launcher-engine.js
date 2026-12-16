@@ -8,6 +8,7 @@ const os = require('os');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const net = require('net');
+const { AsyncLocalStorage } = require('async_hooks');
 const { execSync, execFileSync, exec, spawn } = require('child_process');
 const msAuth = require('./microsoft-auth');
 const worldCreator = require('./world-creator');
@@ -18,6 +19,118 @@ http.globalAgent.maxSockets = 64;
 let fastSkipEnabled = true;
 let activeMcProcess = null;
 let fastExitTimer = null;
+let manualForceKilled = false;
+const activeLaunchAbortControllers = new Set();
+const launchAbortStorage = new AsyncLocalStorage();
+
+function getActiveLaunchSignal() {
+  return launchAbortStorage.getStore() || null;
+}
+
+function createLaunchCancelledError(message = 'Đã hủy khởi động Minecraft theo yêu cầu.') {
+  const err = new Error(message);
+  err.code = 'LAUNCH_CANCELLED';
+  err.name = 'AbortError';
+  return err;
+}
+
+function isAbortOrCancelledError(err, signal = null) {
+  if (signal?.aborted) return true;
+  if (!err) return false;
+  return err.code === 'LAUNCH_CANCELLED' || err.code === 'ABORT_ERR' || err.name === 'AbortError';
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    const reason = signal.reason;
+    if (reason instanceof Error) {
+      if (!reason.code) reason.code = 'LAUNCH_CANCELLED';
+      throw reason;
+    }
+    throw createLaunchCancelledError();
+  }
+}
+
+function getHandlerAbortSignal(handler) {
+  return handler?.options?.abortSignal || handler?.client?._abortSignal || getActiveLaunchSignal();
+}
+
+function writeFileAtomicSync(destPath, data, options = {}) {
+  const dir = path.dirname(destPath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${destPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}`;
+  try {
+    fs.writeFileSync(tmpPath, data, options);
+    try {
+      fs.renameSync(tmpPath, destPath);
+    } catch (renameErr) {
+      // Windows fallback when destination is transiently locked or cross-device
+      fs.copyFileSync(tmpPath, destPath);
+      try { fs.unlinkSync(tmpPath); } catch (_) {}
+    }
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
+    throw err;
+  }
+}
+
+function isQuickFileNotCorrupt(filePath, expectedName = '') {
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size <= 0) return false;
+    const typeHint = String(expectedName || filePath || '');
+    const isZipLike = /\.(jar|zip|mrpack)$/i.test(typeHint);
+    if (isZipLike) {
+      if (st.size < 22) return false;
+      const fd = fs.openSync(filePath, 'r');
+      try {
+        const head = Buffer.alloc(4);
+        fs.readSync(fd, head, 0, 4, 0);
+        // Must start with PK\x03\x04 or PK\x05\x06 (never an HTML 404/503 error page or zero-filled blob)
+        if (!(head[0] === 0x50 && head[1] === 0x4b && (head[2] === 0x03 || head[2] === 0x05))) {
+          return false;
+        }
+        // Scan tail for ZIP End-of-Central-Directory (PK\x05\x06) to catch truncated downloads
+        const tailLen = Math.min(st.size, 65557);
+        const tailBuf = Buffer.alloc(tailLen);
+        fs.readSync(fd, tailBuf, 0, tailLen, st.size - tailLen);
+        let foundEocd = false;
+        for (let i = tailLen - 22; i >= 0; i--) {
+          if (tailBuf[i] === 0x50 && tailBuf[i + 1] === 0x4b && tailBuf[i + 2] === 0x05 && tailBuf[i + 3] === 0x06) {
+            foundEocd = true;
+            break;
+          }
+        }
+        return foundEocd;
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    if (/\.json$/i.test(typeHint)) {
+      const txt = fs.readFileSync(filePath, 'utf8').trim();
+      if (!txt) return false;
+      JSON.parse(txt);
+      return true;
+    }
+    // Guard against saved HTML error pages in asset objects (including large Cloudflare 5xx pages)
+    if (st.size < 65536) {
+      const fd = fs.openSync(filePath, 'r');
+      try {
+        const probe = Buffer.alloc(Math.min(st.size, 64));
+        fs.readSync(fd, probe, 0, probe.length, 0);
+        const headTxt = probe.toString('utf8').trim().toLowerCase();
+        if (headTxt.startsWith('<!doctype html') || headTxt.startsWith('<html')) {
+          return false;
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
 
 function buildOfflineAuthFallback(username = 'StevePlayer', skinModel = 'default') {
   const clean = (username || 'StevePlayer').trim().slice(0, 16) || 'StevePlayer';
@@ -55,119 +168,667 @@ function buildOfflineAuthFallback(username = 'StevePlayer', skinModel = 'default
 const origCheckSum = Handler.prototype.checkSum;
 Handler.prototype.checkSum = async function (hash, file) {
   if (fastSkipEnabled) {
-    try {
-      const st = fs.statSync(file);
-      if (st.size > 0) return true;
-    } catch (_) {}
+    if (isQuickFileNotCorrupt(file)) return true;
+    try { if (fs.existsSync(file)) fs.unlinkSync(file); } catch (_) {}
+    return false;
   }
-  return origCheckSum.call(this, hash, file);
+  const ok = await origCheckSum.call(this, hash, file);
+  if (!ok) {
+    try { if (fs.existsSync(file)) fs.unlinkSync(file); } catch (_) {}
+  }
+  return ok;
 };
 
 const _verifiedJavaCache = new Set();
-const origCheckJava = Handler.prototype.checkJava;
 Handler.prototype.checkJava = async function (java) {
-  if (fastSkipEnabled && java && java !== 'java') {
-    const key = process.platform === 'win32' ? String(java).toLowerCase() : String(java);
-    if (_verifiedJavaCache.has(key) && fs.existsSync(java)) {
+  const javaBin = java || 'java';
+  if (fastSkipEnabled && javaBin !== 'java') {
+    const key = process.platform === 'win32' ? String(javaBin).toLowerCase() : String(javaBin);
+    if (_verifiedJavaCache.has(key) && fs.existsSync(javaBin)) {
       return { run: true };
     }
-    const res = await origCheckJava.call(this, java);
-    if (res && res.run) _verifiedJavaCache.add(key);
-    return res;
   }
-  return origCheckJava.call(this, java);
+  return new Promise((resolve) => {
+    const { execFile } = require('child_process');
+    try {
+      execFile(javaBin, ['-version'], { windowsHide: true, timeout: 10000 }, (error, stdout, stderr) => {
+        if (error) {
+          return resolve({ run: false, message: error.message || String(error) });
+        }
+        const out = `${stderr || ''}\n${stdout || ''}`;
+        const verMatch = out.match(/"([^"]+)"/);
+        const verStr = verMatch ? verMatch[1] : 'unknown';
+        try {
+          this.client?.emit('debug', `[MCLC]: Using Java version ${verStr} ${out.includes('64-Bit') ? '64-bit' : '32-Bit'}`);
+        } catch (_) {}
+        if (fastSkipEnabled && javaBin !== 'java') {
+          const key = process.platform === 'win32' ? String(javaBin).toLowerCase() : String(javaBin);
+          _verifiedJavaCache.add(key);
+        }
+        resolve({ run: true });
+      });
+    } catch (syncErr) {
+      resolve({ run: false, message: syncErr?.message || String(syncErr) });
+    }
+  });
 };
 
-const origGetAssets = Handler.prototype.getAssets;
+Handler.prototype.getJar = async function () {
+  const signal = getHandlerAbortSignal(this);
+  throwIfAborted(signal);
+  const jarName = `${this.options.version.custom ? this.options.version.custom : this.options.version.number}.jar`;
+  await this.downloadAsync(this.version.downloads.client.url, this.options.directory, jarName, true, 'version-jar');
+  throwIfAborted(signal);
+  writeFileAtomicSync(path.join(this.options.directory, `${this.options.version.number}.json`), JSON.stringify(this.version, null, 4), 'utf8');
+  return this.client?.emit('debug', '[MCLC]: Downloaded version jar and wrote version json');
+};
+
 Handler.prototype.getAssets = async function () {
-  if (fastSkipEnabled && this.options?.root && this.options?.version?.number) {
+  const signal = getHandlerAbortSignal(this);
+  throwIfAborted(signal);
+  const assetDirectory = path.resolve(this.options?.overrides?.assetRoot || path.join(this.options.root, 'assets'));
+  const verNum = this.options?.version?.number;
+  const customId = this.options?.version?.custom;
+  const assetId = customId || verNum;
+  const idxDir = path.join(assetDirectory, 'indexes');
+  const objectsDir = path.join(assetDirectory, 'objects');
+  const targetIdxPath = path.join(idxDir, `${assetId}.json`);
+
+  // Self-heal corrupt asset index JSON before reading or fast-skipping
+  if (fs.existsSync(targetIdxPath) && !isQuickFileNotCorrupt(targetIdxPath)) {
+    try { fs.unlinkSync(targetIdxPath); } catch (_) {}
+  }
+
+  if (fastSkipEnabled && this.options?.root && verNum) {
     try {
-      const verNum = this.options.version.number;
-      const customId = this.options.version.custom;
       const verJar = path.join(this.options.root, 'versions', verNum, `${verNum}.jar`);
       const customJar = customId ? path.join(this.options.root, 'versions', customId, `${customId}.jar`) : '';
-      const hasClientJar = fs.existsSync(verJar) || (customJar && fs.existsSync(customJar));
-      const idxDir = path.join(this.options.root, 'assets', 'indexes');
-      const hasAssetIndex =
-        (customId && fs.existsSync(path.join(idxDir, `${customId}.json`))) ||
-        fs.existsSync(path.join(idxDir, `${verNum}.json`));
-      const objectsDir = path.join(this.options.root, 'assets', 'objects');
-      if (hasClientJar && hasAssetIndex && fs.existsSync(objectsDir) && fs.readdirSync(objectsDir).length > 20) {
-        return [];
+      const hasClientJar = (fs.existsSync(verJar) && isQuickFileNotCorrupt(verJar))
+        || (customJar && fs.existsSync(customJar) && isQuickFileNotCorrupt(customJar));
+      const verIdxPath = path.join(idxDir, `${verNum}.json`);
+      const activeIdxPath = fs.existsSync(targetIdxPath)
+        ? targetIdxPath
+        : (fs.existsSync(verIdxPath) && isQuickFileNotCorrupt(verIdxPath) ? verIdxPath : '');
+      if (hasClientJar && activeIdxPath && fs.existsSync(objectsDir)) {
+        const parsedIdx = JSON.parse(fs.readFileSync(activeIdxPath, 'utf8'));
+        const entries = Object.values(parsedIdx?.objects || {});
+        if (entries.length > 0) {
+          // Spot-check up to 6 spread asset objects so new MC versions never skip missing/corrupt assets
+          const step = Math.max(1, Math.floor(entries.length / 6));
+          let allSampledOk = true;
+          for (let i = 0; i < entries.length; i += step) {
+            const h = entries[i]?.hash;
+            if (!h || h.length < 4) { allSampledOk = false; break; }
+            const objPath = path.join(objectsDir, h.slice(0, 2), h);
+            if (!isQuickFileNotCorrupt(objPath)) {
+              allSampledOk = false;
+              break;
+            }
+          }
+          if (allSampledOk) return [];
+        }
       }
     } catch (_) {}
   }
-  return origGetAssets.call(this);
+
+  if (!fs.existsSync(targetIdxPath) || !isQuickFileNotCorrupt(targetIdxPath)) {
+    try { if (fs.existsSync(targetIdxPath)) fs.unlinkSync(targetIdxPath); } catch (_) {}
+    await this.downloadAsync(this.version.assetIndex.url, idxDir, `${assetId}.json`, true, 'asset-json');
+  }
+  throwIfAborted(signal);
+
+  const index = JSON.parse(fs.readFileSync(targetIdxPath, { encoding: 'utf8' }));
+  const assetKeys = Object.keys(index.objects || {});
+  let doneCount = 0;
+  try {
+    this.client?.emit('progress', { type: 'assets', task: 0, total: assetKeys.length });
+  } catch (_) {}
+
+  // Use bounded concurrency (12 workers) instead of spawning 3,500+ simultaneous HTTP requests
+  await runPool(assetKeys, 12, async (asset) => {
+    throwIfAborted(signal);
+    const hash = index.objects[asset]?.hash;
+    if (!hash || hash.length < 2) return;
+    const subhash = hash.substring(0, 2);
+    const subAsset = path.join(objectsDir, subhash);
+    const objFile = path.join(subAsset, hash);
+    if (!fs.existsSync(objFile) || !(await this.checkSum(hash, objFile))) {
+      await this.downloadAsync(`${this.options.overrides.url.resource}/${subhash}/${hash}`, subAsset, hash, true, 'assets');
+    }
+    doneCount++;
+    try {
+      this.client?.emit('progress', { type: 'assets', task: doneCount, total: assetKeys.length });
+    } catch (_) {}
+  }, { signal });
+
+  if (typeof this.isLegacy === 'function' && this.isLegacy()) {
+    const legacyDirectory = path.join(this.options.root, 'resources');
+    let copyCount = 0;
+    try {
+      this.client?.emit('progress', { type: 'assets-copy', task: 0, total: assetKeys.length });
+    } catch (_) {}
+    for (const asset of assetKeys) {
+      throwIfAborted(signal);
+      const hash = index.objects[asset]?.hash;
+      if (!hash || hash.length < 2) continue;
+      const subhash = hash.substring(0, 2);
+      const srcObj = path.join(objectsDir, subhash, hash);
+      const dstObj = path.join(legacyDirectory, asset);
+      const dstDir = path.dirname(dstObj);
+      if (!fs.existsSync(dstDir)) fs.mkdirSync(dstDir, { recursive: true });
+      if (!fs.existsSync(dstObj) && fs.existsSync(srcObj)) {
+        fs.copyFileSync(srcObj, dstObj);
+      }
+      copyCount++;
+      try {
+        this.client?.emit('progress', { type: 'assets-copy', task: copyCount, total: assetKeys.length });
+      } catch (_) {}
+    }
+  }
+  try { this.client?.emit('debug', '[MCLC]: Downloaded assets'); } catch (_) {}
 };
 
-// v40.8: reuse TLS connections to Modrinth / Mojang (fewer handshakes = faster store pages, less CPU)
-const httpsKeepAliveAgent = new https.Agent({ keepAlive: true, maxSockets: 8, keepAliveMsecs: 15000 });
+// Harden MCLC getVersion & downloadAsync against uncaught callback throws, 5xx HTML corruption, and socket resets
+Handler.prototype.getVersion = async function () {
+  const signal = getHandlerAbortSignal(this);
+  throwIfAborted(signal);
+  const versionJsonPath = this.options.overrides.versionJson || path.join(this.options.directory, `${this.options.version.number}.json`);
+  if (fs.existsSync(versionJsonPath) && isQuickFileNotCorrupt(versionJsonPath)) {
+    this.version = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
+    return this.version;
+  }
+  const cache = this.options.cache ? path.join(this.options.cache, 'json') : path.join(this.options.root, 'cache', 'json');
+  const cachedVerPath = path.join(cache, `${this.options.version.number}.json`);
+  const cachedManifestPath = path.join(cache, 'version_manifest.json');
+  const manifestUrl = `${this.options.overrides.url.meta}/mc/game/version_manifest.json`;
 
-function fetchJson(url, redirectsLeft = 6) {
+  let manifest = null;
+  try {
+    manifest = await fetchJson(manifestUrl, 6, { signal });
+    if (manifest && Array.isArray(manifest.versions)) {
+      try { writeFileAtomicSync(cachedManifestPath, JSON.stringify(manifest), 'utf8'); } catch (_) {}
+    }
+  } catch (netErr) {
+    if (isAbortOrCancelledError(netErr, signal)) throw netErr;
+    if (fs.existsSync(cachedManifestPath) && isQuickFileNotCorrupt(cachedManifestPath)) {
+      manifest = JSON.parse(fs.readFileSync(cachedManifestPath, 'utf8'));
+    } else if (fs.existsSync(cachedVerPath) && isQuickFileNotCorrupt(cachedVerPath)) {
+      this.version = JSON.parse(fs.readFileSync(cachedVerPath, 'utf8'));
+      return this.version;
+    } else {
+      throw netErr;
+    }
+  }
+
+  const desiredVersion = Object.values(manifest.versions || {}).find((v) => v.id === this.options.version.number);
+  if (!desiredVersion?.url) {
+    if (fs.existsSync(cachedVerPath) && isQuickFileNotCorrupt(cachedVerPath)) {
+      this.version = JSON.parse(fs.readFileSync(cachedVerPath, 'utf8'));
+      return this.version;
+    }
+    throw new Error(`Không tìm thấy phiên bản Minecraft ${this.options.version.number} trong danh mục Mojang.`);
+  }
+
+  try {
+    const verData = await fetchJson(desiredVersion.url, 6, { signal });
+    try { writeFileAtomicSync(cachedVerPath, JSON.stringify(verData), 'utf8'); } catch (_) {}
+    this.version = verData;
+    return this.version;
+  } catch (verErr) {
+    if (isAbortOrCancelledError(verErr, signal)) throw verErr;
+    if (fs.existsSync(cachedVerPath) && isQuickFileNotCorrupt(cachedVerPath)) {
+      this.version = JSON.parse(fs.readFileSync(cachedVerPath, 'utf8'));
+      return this.version;
+    }
+    throw verErr;
+  }
+};
+
+Handler.prototype.downloadAsync = async function (url, directory, name, retry, type) {
+  const signal = getHandlerAbortSignal(this);
+  throwIfAborted(signal);
+  const destPath = path.join(directory, name);
+  try {
+    await downloadFileWithStatus(url, destPath, {
+      maxAttempts: retry === false ? 1 : 3,
+      signal,
+      onChunk: (received, total) => {
+        try {
+          this.client?.emit('download-status', { name, type, current: received, total });
+        } catch (_) {}
+      }
+    });
+    try { this.client?.emit('download', name); } catch (_) {}
+    return { failed: false, asset: null };
+  } catch (err) {
+    if (isAbortOrCancelledError(err, signal)) throw err;
+    try {
+      this.client?.emit('debug', `[MCLC]: Failed to download ${url} -> ${destPath}: ${err.message}`);
+    } catch (_) {}
+    if (/HTTP 404/i.test(String(err?.message || ''))) {
+      return false;
+    }
+    throw err;
+  }
+};
+
+// Fix MCLC's upstream missing-await bug on checkSum() in downloadToDirectory, bound concurrency & validate Fabric/Quilt/Mojang jars
+Handler.prototype.downloadToDirectory = async function (directory, libraries, eventName) {
+  const signal = getHandlerAbortSignal(this);
+  throwIfAborted(signal);
+  const libs = [];
+  let doneCount = 0;
+  const list = Array.isArray(libraries) ? libraries : [];
+  const totalCount = list.length;
+
+  await runPool(list, 8, async (library) => {
+    throwIfAborted(signal);
+    if (!library) return;
+    if (this.parseRule(library)) return;
+    const lib = String(library.name || '').split(':');
+    if (lib.length < 3) return;
+
+    let jarPath;
+    let name;
+    if (library.downloads && library.downloads.artifact && library.downloads.artifact.path) {
+      const parts = library.downloads.artifact.path.split('/');
+      name = parts[parts.length - 1];
+      jarPath = path.join(directory, this.popString(library.downloads.artifact.path));
+    } else {
+      name = `${lib[1]}-${lib[2]}${lib[3] ? '-' + lib[3] : ''}.jar`;
+      jarPath = path.join(directory, `${lib[0].replace(/\./g, '/')}/${lib[1]}/${lib[2]}`);
+    }
+
+    const fullLibPath = path.join(jarPath, name);
+    const downloadLibrary = async () => {
+      if (library.url) {
+        const baseUrl = library.url.endsWith('/') ? library.url : `${library.url}/`;
+        const url = `${baseUrl}${lib[0].replace(/\./g, '/')}/${lib[1]}/${lib[2]}/${name}`;
+        await this.downloadAsync(url, jarPath, name, true, eventName);
+      } else if (library.downloads && library.downloads.artifact && library.downloads.artifact.url) {
+        await this.downloadAsync(library.downloads.artifact.url, jarPath, name, true, eventName);
+      }
+    };
+
+    const hasDownloadSource = Boolean(library.url || (library.downloads && library.downloads.artifact && library.downloads.artifact.url));
+    const expectedSha1 = (library.downloads && library.downloads.artifact && library.downloads.artifact.sha1) || library.sha1 || '';
+    if (!fs.existsSync(fullLibPath) || (hasDownloadSource && !isQuickFileNotCorrupt(fullLibPath))) {
+      try { if (hasDownloadSource && fs.existsSync(fullLibPath)) fs.unlinkSync(fullLibPath); } catch (_) {}
+      await downloadLibrary();
+    } else if (hasDownloadSource && expectedSha1) {
+      const valid = await this.checkSum(expectedSha1, fullLibPath);
+      if (!valid) {
+        await downloadLibrary();
+      }
+    }
+
+    doneCount++;
+    try {
+      this.client?.emit('progress', { type: eventName, task: doneCount, total: totalCount });
+    } catch (_) {}
+    libs.push(fullLibPath);
+  }, { signal });
+
+  return libs;
+};
+
+// v40.8+: reuse TLS connections with resilient retries on transient keep-alive resets / 429 / 5xx
+const httpsKeepAliveAgent = new https.Agent({ keepAlive: true, maxSockets: 8, keepAliveMsecs: 15000 });
+const httpKeepAliveAgent = new http.Agent({ keepAlive: true, maxSockets: 8, keepAliveMsecs: 15000 });
+
+function isRetryableNetworkError(err, statusCode = 0) {
+  if (isAbortOrCancelledError(err)) return false;
+  if ([408, 425, 429, 500, 502, 503, 504, 520, 522, 524].includes(Number(statusCode))) return true;
+  const code = String(err?.code || '').toUpperCase();
+  if (['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'EPIPE', 'ENOTFOUND', 'ECONNREFUSED', 'ERR_SOCKET_CLOSED', 'UND_ERR_CONNECT_TIMEOUT'].includes(code)) {
+    return true;
+  }
+  const msg = String(err?.message || '');
+  return /socket hang up|timeout|hết thời gian|ECONNRESET|ETIMEDOUT|incomplete|truncated|HTTP (408|429|50[0234])/i.test(msg);
+}
+
+function sleepMs(ms, signal = null) {
+  const effectiveSignal = signal || getActiveLaunchSignal();
+  if (effectiveSignal?.aborted) return Promise.reject(createLaunchCancelledError());
   return new Promise((resolve, reject) => {
-    const req = https
-      .get(url, { agent: httpsKeepAliveAgent, timeout: 25000, headers: { 'User-Agent': 'BlockWay-Launcher/42.9.3 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)' } }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          res.resume();
-          if (redirectsLeft <= 0) return reject(new Error(`Quá nhiều chuyển hướng HTTP: ${url}`));
-          const nextUrl = res.headers.location.startsWith('http')
-            ? res.headers.location
-            : new URL(res.headers.location, url).toString();
-          return fetchJson(nextUrl, redirectsLeft - 1).then(resolve).catch(reject);
-        }
-        if (res.statusCode !== 200) {
-          res.resume();
-          return reject(new Error(`HTTP ${res.statusCode}: ${url}`));
-        }
-        let raw = '';
-        res.on('data', (chunk) => (raw += chunk));
-        res.on('end', () => {
-          try {
-            resolve(JSON.parse(raw));
-          } catch (e) {
-            reject(e);
-          }
-        });
-      })
-      .on('error', reject);
-    req.on('timeout', () => req.destroy(new Error(`Hết thời gian chờ: ${url}`)));
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createLaunchCancelledError());
+    };
+    const timer = setTimeout(() => {
+      if (effectiveSignal) effectiveSignal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (effectiveSignal) {
+      effectiveSignal.addEventListener('abort', onAbort, { once: true });
+    }
   });
 }
 
-function downloadFile(url, destPath, redirectsLeft = 6) {
-  // v40.8: follow redirects BEFORE opening the file (no two write streams on the same path → no EBUSY on Windows)
+function getHttpTransport(urlStr) {
+  const parsed = new URL(urlStr);
+  const isHttp = parsed.protocol === 'http:';
+  return {
+    mod: isHttp ? http : https,
+    agent: isHttp ? httpKeepAliveAgent : httpsKeepAliveAgent
+  };
+}
+
+function fetchJsonOnce(url, redirectsLeft = 6, timeoutMs = 25000, signal = null) {
+  const effectiveSignal = signal || getActiveLaunchSignal();
+  if (effectiveSignal?.aborted) {
+    return Promise.reject(createLaunchCancelledError());
+  }
   return new Promise((resolve, reject) => {
-    const dir = path.dirname(destPath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    const req = https.get(url, { agent: httpsKeepAliveAgent, headers: { 'User-Agent': 'BlockWay-Launcher/40.8' }, timeout: 30000 }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        res.resume();
-        if (redirectsLeft <= 0) return reject(new Error('Download failed: too many redirects'));
-        const nextUrl = res.headers.location.startsWith('http')
-          ? res.headers.location
-          : new URL(res.headers.location, url).toString();
-        return downloadFile(nextUrl, destPath, redirectsLeft - 1).then(resolve).catch(reject);
+    let settled = false;
+    let activeReq = null;
+    const detachAbort = () => {
+      if (effectiveSignal) {
+        try { effectiveSignal.removeEventListener('abort', onAbort); } catch (_) {}
       }
-      if (res.statusCode !== 200) {
-        res.resume();
-        return reject(new Error(`Download failed HTTP ${res.statusCode}`));
-      }
-      const file = fs.createWriteStream(destPath);
-      res.pipe(file);
-      file.on('finish', () => file.close(() => resolve()));
-      const fail = (err) => {
-        try { file.destroy(); } catch (_) {}
-        fs.unlink(destPath, () => reject(err));
-      };
-      file.on('error', fail);
-      res.on('error', fail);
-    });
-    req.on('timeout', () => req.destroy(new Error('Download timeout')));
-    req.on('error', (err) => {
-      fs.unlink(destPath, () => {});
-      reject(err);
+    };
+    const done = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      detachAbort();
+      fn(val);
+    };
+    const onAbort = () => {
+      const abortErr = createLaunchCancelledError();
+      try { activeReq?.destroy(abortErr); } catch (_) {}
+      done(reject, abortErr);
+    };
+    if (effectiveSignal) {
+      effectiveSignal.addEventListener('abort', onAbort, { once: true });
+    }
+    let transport;
+    try {
+      transport = getHttpTransport(url);
+    } catch (e) {
+      return done(reject, e);
+    }
+    const req = transport.mod
+      .get(
+        url,
+        {
+          agent: transport.agent,
+          timeout: timeoutMs,
+          headers: {
+            'User-Agent': 'BlockWay-Launcher/42.9.4 (https://github.com/buiduchuy2010qn-prog/blockway-launcher)',
+            Accept: 'application/json, */*;q=0.8'
+          }
+        },
+        (res) => {
+          res.on('error', (err) => done(reject, err));
+          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+            res.resume();
+            if (redirectsLeft <= 0) return done(reject, new Error(`Quá nhiều chuyển hướng HTTP: ${url}`));
+            const nextUrl = res.headers.location.startsWith('http')
+              ? res.headers.location
+              : new URL(res.headers.location, url).toString();
+            detachAbort();
+            return fetchJsonOnce(nextUrl, redirectsLeft - 1, timeoutMs, effectiveSignal).then((v) => done(resolve, v), (e) => done(reject, e));
+          }
+          if (res.statusCode !== 200) {
+            const retryAfter = Number(res.headers['retry-after']) || 0;
+            res.resume();
+            const httpErr = new Error(`HTTP ${res.statusCode}: ${url}`);
+            httpErr.statusCode = res.statusCode;
+            if (retryAfter > 0) httpErr.retryAfterMs = Math.min(10000, retryAfter * 1000);
+            return done(reject, httpErr);
+          }
+          const chunks = [];
+          res.on('data', (chunk) => chunks.push(chunk));
+          res.on('end', () => {
+            if (res.complete === false) {
+              return done(reject, new Error(`Kết nối bị ngắt giữa chừng (incomplete): ${url}`));
+            }
+            try {
+              const raw = Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '');
+              done(resolve, JSON.parse(raw));
+            } catch (e) {
+              done(reject, e);
+            }
+          });
+        }
+      )
+      .on('error', (err) => done(reject, err));
+    activeReq = req;
+    req.on('timeout', () => {
+      const tErr = new Error(`Hết thời gian chờ: ${url}`);
+      tErr.code = 'ETIMEDOUT';
+      req.destroy(tErr);
     });
   });
+}
+
+async function fetchJson(url, redirectsLeft = 6) {
+  const thirdArg = arguments.length >= 3 ? arguments[2] : null;
+  const effectiveRedirects = (typeof redirectsLeft === 'object' && redirectsLeft !== null)
+    ? (Number.isFinite(redirectsLeft.redirectsLeft) ? redirectsLeft.redirectsLeft : 6)
+    : redirectsLeft;
+  const effectiveSignal = (typeof redirectsLeft === 'object' && redirectsLeft !== null ? redirectsLeft.signal : null)
+    || (thirdArg && typeof thirdArg === 'object' ? thirdArg.signal : null)
+    || getActiveLaunchSignal();
+  const maxAttempts = 3;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    throwIfAborted(effectiveSignal);
+    try {
+      return await fetchJsonOnce(url, effectiveRedirects, 25000, effectiveSignal);
+    } catch (err) {
+      lastErr = err;
+      if (isAbortOrCancelledError(err, effectiveSignal)) {
+        throw createLaunchCancelledError();
+      }
+      if (attempt >= maxAttempts || !isRetryableNetworkError(err, err?.statusCode)) {
+        throw err;
+      }
+      const delayMs = err?.retryAfterMs || (350 * Math.pow(2, attempt - 1));
+      await sleepMs(delayMs, effectiveSignal);
+    }
+  }
+  throw lastErr;
+}
+
+function downloadFileOnce(url, destPath, redirectsLeft = 6, onChunk = null, timeoutMs = 30000, signal = null) {
+  const effectiveSignal = signal || getActiveLaunchSignal();
+  if (effectiveSignal?.aborted) {
+    return Promise.reject(createLaunchCancelledError());
+  }
+  // Follow redirects BEFORE opening the temp file; write atomically to .part then rename into destPath
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let activeFile = null;
+    let activeRes = null;
+    let activeReq = null;
+    const dir = path.dirname(destPath);
+    try {
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    } catch (e) {
+      return reject(e);
+    }
+    const partPath = `${destPath}.part.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}`;
+
+    const detachAbort = () => {
+      if (effectiveSignal) {
+        try { effectiveSignal.removeEventListener('abort', onAbort); } catch (_) {}
+      }
+    };
+
+    const cleanupPartAndReject = (err) => {
+      if (settled) return;
+      settled = true;
+      detachAbort();
+      try { activeReq?.destroy(); } catch (_) {}
+      try { activeRes?.destroy(); } catch (_) {}
+      let unlinked = false;
+      const unlinkAndFail = () => {
+        if (unlinked) return;
+        unlinked = true;
+        fs.unlink(partPath, () => reject(err));
+      };
+      if (activeFile) {
+        const f = activeFile;
+        activeFile = null;
+        if (f.closed) {
+          unlinkAndFail();
+        } else {
+          const fallbackTimer = setTimeout(unlinkAndFail, 1000);
+          fallbackTimer.unref?.();
+          try {
+            f.once('close', () => {
+              clearTimeout(fallbackTimer);
+              unlinkAndFail();
+            });
+            f.destroy();
+          } catch (_) {
+            clearTimeout(fallbackTimer);
+            unlinkAndFail();
+          }
+        }
+      } else {
+        unlinkAndFail();
+      }
+    };
+
+    const onAbort = () => {
+      const abortErr = createLaunchCancelledError();
+      try { activeReq?.destroy(abortErr); } catch (_) {}
+      cleanupPartAndReject(abortErr);
+    };
+    if (effectiveSignal) {
+      effectiveSignal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    let transport;
+    try {
+      transport = getHttpTransport(url);
+    } catch (e) {
+      detachAbort();
+      return reject(e);
+    }
+
+    const req = transport.mod.get(
+      url,
+      {
+        agent: transport.agent,
+        headers: { 'User-Agent': 'BlockWay-Launcher/42.9.4' },
+        timeout: timeoutMs
+      },
+      (res) => {
+        activeRes = res;
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          res.resume();
+          if (redirectsLeft <= 0) return cleanupPartAndReject(new Error('Download failed: too many redirects'));
+          const nextUrl = res.headers.location.startsWith('http')
+            ? res.headers.location
+            : new URL(res.headers.location, url).toString();
+          settled = true;
+          detachAbort();
+          return downloadFileOnce(nextUrl, destPath, redirectsLeft - 1, onChunk, timeoutMs, effectiveSignal).then(resolve, reject);
+        }
+        if (res.statusCode !== 200) {
+          const retryAfter = Number(res.headers['retry-after']) || 0;
+          res.resume();
+          const httpErr = new Error(`Download failed HTTP ${res.statusCode}`);
+          httpErr.statusCode = res.statusCode;
+          if (retryAfter > 0) httpErr.retryAfterMs = Math.min(10000, retryAfter * 1000);
+          return cleanupPartAndReject(httpErr);
+        }
+
+        const expectedLen = parseInt(res.headers['content-length'] || '0', 10) || 0;
+        let receivedBytes = 0;
+        let resEnded = false;
+        const file = fs.createWriteStream(partPath);
+        activeFile = file;
+
+        res.on('data', (chunk) => {
+          receivedBytes += chunk.length;
+          if (typeof onChunk === 'function') {
+            try { onChunk(receivedBytes, expectedLen); } catch (_) {}
+          }
+        });
+        res.on('aborted', () => cleanupPartAndReject(effectiveSignal?.aborted ? createLaunchCancelledError() : new Error('Download truncated (connection aborted)')));
+        res.on('error', cleanupPartAndReject);
+        res.on('end', () => { resEnded = true; });
+        file.on('error', cleanupPartAndReject);
+
+        res.pipe(file);
+        file.on('finish', () => {
+          file.close((closeErr) => {
+            activeFile = null;
+            if (settled) return;
+            if (effectiveSignal?.aborted) return cleanupPartAndReject(createLaunchCancelledError());
+            if (closeErr) return cleanupPartAndReject(closeErr);
+            if (!resEnded || res.complete === false) {
+              return cleanupPartAndReject(new Error('Download incomplete (stream closed early)'));
+            }
+            if (expectedLen > 0 && receivedBytes < expectedLen) {
+              return cleanupPartAndReject(new Error(`Download truncated (${receivedBytes}/${expectedLen} bytes)`));
+            }
+            if (/\.(jar|zip|mrpack|json)$/i.test(destPath) && !isQuickFileNotCorrupt(partPath, destPath)) {
+              return cleanupPartAndReject(new Error('Downloaded file failed integrity check'));
+            }
+            try {
+              try {
+                fs.renameSync(partPath, destPath);
+              } catch (_) {
+                fs.copyFileSync(partPath, destPath);
+                try { fs.unlinkSync(partPath); } catch (_) {}
+              }
+              settled = true;
+              detachAbort();
+              resolve();
+            } catch (mvErr) {
+              cleanupPartAndReject(mvErr);
+            }
+          });
+        });
+      }
+    );
+    activeReq = req;
+    req.on('timeout', () => {
+      const tErr = new Error('Download timeout');
+      tErr.code = 'ETIMEDOUT';
+      req.destroy(tErr);
+    });
+    req.on('error', cleanupPartAndReject);
+  });
+}
+
+async function downloadFileWithStatus(url, destPath, { redirectsLeft = 6, maxAttempts = 3, onChunk = null, timeoutMs = 30000, signal = null } = {}) {
+  const effectiveSignal = signal || getActiveLaunchSignal();
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    throwIfAborted(effectiveSignal);
+    try {
+      await downloadFileOnce(url, destPath, redirectsLeft, onChunk, timeoutMs, effectiveSignal);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (isAbortOrCancelledError(err, effectiveSignal)) {
+        throw createLaunchCancelledError();
+      }
+      if (attempt >= maxAttempts || !isRetryableNetworkError(err, err?.statusCode)) {
+        throw err;
+      }
+      const delayMs = err?.retryAfterMs || (400 * Math.pow(2, attempt - 1));
+      await sleepMs(delayMs, effectiveSignal);
+    }
+  }
+  throw lastErr;
+}
+
+function downloadFile(url, destPath, redirectsLeft = 6) {
+  const fourthArg = arguments.length >= 4 ? arguments[3] : null;
+  const effectiveRedirects = (typeof redirectsLeft === 'object' && redirectsLeft !== null)
+    ? (Number.isFinite(redirectsLeft.redirectsLeft) ? redirectsLeft.redirectsLeft : 6)
+    : redirectsLeft;
+  const effectiveSignal = (typeof redirectsLeft === 'object' && redirectsLeft !== null ? redirectsLeft.signal : null)
+    || (fourthArg && typeof fourthArg === 'object' ? fourthArg.signal : null)
+    || getActiveLaunchSignal();
+  return downloadFileWithStatus(url, destPath, { redirectsLeft: effectiveRedirects, maxAttempts: 3, signal: effectiveSignal });
 }
 
 function getDefaultGameDir() {
@@ -322,6 +983,7 @@ async function ensureJavaRuntime(gameDir, mcVersion, requestedJavaPath, onStatus
       const got = await downloadPortableJava(gameDir, need, onStatus);
       if (got) return got;
     } catch (e) {
+      if (isAbortOrCancelledError(e)) throw e;
       onStatus?.(`⚠ Không tải được Java ${need}: ${e.message}. Đang thử Java có sẵn...`);
     }
     // Fallback: Java mới hơn yêu cầu (chỉ khi yêu cầu >= 17)
@@ -344,7 +1006,9 @@ async function ensureJavaRuntime(gameDir, mcVersion, requestedJavaPath, onStatus
   try {
     const got21 = await downloadPortableJava(gameDir, 21, onStatus);
     if (got21) return got21;
-  } catch (_) {}
+  } catch (e) {
+    if (isAbortOrCancelledError(e)) throw e;
+  }
 
   return 'java';
 }
@@ -738,28 +1402,46 @@ function cleanupJavaTempAndTrimRam(gameDir) {
   }
 }
 
-function forceKillMinecraft() {
+function killTrackedProcess(proc) {
+  if (!proc || !proc.pid) return false;
+  const pid = proc.pid;
+  if (process.platform === 'win32') {
+    try {
+      execSync(`taskkill /F /T /PID ${pid}`, { stdio: 'ignore' });
+    } catch (_) {}
+  } else {
+    try {
+      execSync(`pkill -9 -P ${pid}`, { stdio: 'ignore' });
+    } catch (_) {}
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch (_) {}
+  }
+  return true;
+}
+
+function forceKillMinecraft(options = {}) {
+  const onlyTracked = Boolean(options?.onlyTracked);
+  const markManual = options?.markManual !== false;
+  if (markManual) manualForceKilled = true;
+  if (options?.abortDownloads !== false) {
+    for (const ctrl of Array.from(activeLaunchAbortControllers)) {
+      try { ctrl.abort(createLaunchCancelledError()); } catch (_) {}
+    }
+  }
   if (fastExitTimer) {
     clearTimeout(fastExitTimer);
     fastExitTimer = null;
   }
   const proc = activeMcProcess || global.__activeMcProcess;
   if (proc && proc.pid) {
-    const pid = proc.pid;
     activeMcProcess = null;
     global.__activeMcProcess = null;
-    if (process.platform === 'win32') {
-      try {
-        execSync(`taskkill /F /T /PID ${pid}`, { stdio: 'ignore' });
-      } catch (_) {}
-    } else {
-      try {
-        execSync(`pkill -9 -P ${pid}`, { stdio: 'ignore' });
-      } catch (_) {}
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch (_) {}
-    }
+    killTrackedProcess(proc);
+    cleanupJavaTempAndTrimRam();
+    return true;
+  }
+  if (onlyTracked) {
     cleanupJavaTempAndTrimRam();
     return true;
   }
@@ -852,16 +1534,35 @@ function getInstalledVersions(gameDir) {
 }
 
 async function fetchVersionManifest() {
-  const manifest = await fetchJson('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json');
-  return {
+  const cachePath = path.join(os.tmpdir(), 'blockway-mojang-manifest-v2.json');
+  const formatManifest = (manifest) => ({
     latest: manifest.latest,
-    versions: manifest.versions.map((v) => ({
+    versions: (manifest.versions || []).map((v) => ({
       id: v.id,
       type: v.type,
       releaseTime: v.releaseTime,
       url: v.url
     }))
-  };
+  });
+  try {
+    const manifest = await fetchJson('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json');
+    if (manifest && Array.isArray(manifest.versions) && manifest.versions.length > 0) {
+      const formatted = formatManifest(manifest);
+      try { writeFileAtomicSync(cachePath, JSON.stringify(formatted), 'utf8'); } catch (_) {}
+      return formatted;
+    }
+    throw new Error('Danh sách phiên bản Mojang trống.');
+  } catch (err) {
+    try {
+      if (fs.existsSync(cachePath)) {
+        const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+        if (cached && Array.isArray(cached.versions) && cached.versions.length > 0) {
+          return cached;
+        }
+      }
+    } catch (_) {}
+    throw err;
+  }
 }
 
 function isRustCoreType(loaderType) {
@@ -1139,16 +1840,22 @@ function neoForgePrefixFor(mcVersion) {
   return `${p[0]}.${p[1] || '0'}.${p[2] || '0'}.`;
 }
 
-async function downloadFirstAvailable(urls, destPath) {
+async function downloadFirstAvailable(urls, destPath, options = null) {
+  const signal = (options && options.signal) || getActiveLaunchSignal();
   let lastErr = null;
   for (const u of urls) {
+    throwIfAborted(signal);
     try {
-      await downloadFile(u, destPath);
+      await downloadFile(u, destPath, { redirectsLeft: 6, signal });
       const st = fs.statSync(destPath);
       if (st.size > 20 * 1024) return u;
       lastErr = new Error('File tải về quá nhỏ');
     } catch (e) {
       lastErr = e;
+      if (isAbortOrCancelledError(e, signal)) {
+        try { fs.unlinkSync(destPath); } catch (_) {}
+        throw createLaunchCancelledError();
+      }
     }
     try { fs.unlinkSync(destPath); } catch (_) {}
   }
@@ -1233,7 +1940,14 @@ async function prepareCustomLoaderJson(gameDir, mcVersion, loaderType, loaderVer
     return null;
   }
 
-  let loaderVer = loaderVersion;
+  let loaderVer = String(loaderVersion || '').trim();
+  // Guard against stale cross-core loaderVersion values (e.g. 'horizon-auto' or 'Auto-Shader-Zoom' passed to Fabric/Forge/NeoForge/Quilt)
+  if (
+    loaderVer &&
+    (/^(horizon-|Auto-Shader-Zoom|OptiFine)/i.test(loaderVer) || !/^[0-9A-Za-z.+_-]+$/.test(loaderVer))
+  ) {
+    loaderVer = '';
+  }
   if (!loaderVer) {
     const available = await fetchLoaderVersions(mcVersion, loaderType);
     if (!available.length) {
@@ -1243,24 +1957,62 @@ async function prepareCustomLoaderJson(gameDir, mcVersion, loaderType, loaderVer
   }
 
   if (loaderType === 'fabric' || loaderType === 'quilt' || loaderType === 'legacyfabric') {
-    const customId = `${loaderType}-loader-${loaderVer}-${mcVersion}`;
-    const versionDir = path.join(gameDir, 'versions', customId);
-    const jsonPath = path.join(versionDir, `${customId}.json`);
-
-    if (!fs.existsSync(jsonPath)) {
-      onStatus?.(`Đang đồng bộ Core ${loaderType.toUpperCase()} (${loaderVer}) cho ${mcVersion}...`);
-      let profileUrl = '';
+    const buildProfileUrl = (ver) => {
       if (loaderType === 'fabric') {
-        profileUrl = `https://meta.fabricmc.net/v2/versions/loader/${encodeURIComponent(mcVersion)}/${encodeURIComponent(loaderVer)}/profile/json`;
-      } else if (loaderType === 'quilt') {
-        profileUrl = `https://meta.quiltmc.org/v3/versions/loader/${encodeURIComponent(mcVersion)}/${encodeURIComponent(loaderVer)}/profile/json`;
-      } else {
-        profileUrl = `https://meta.legacyfabric.net/v2/versions/loader/${encodeURIComponent(mcVersion)}/${encodeURIComponent(loaderVer)}/profile/json`;
+        return `https://meta.fabricmc.net/v2/versions/loader/${encodeURIComponent(mcVersion)}/${encodeURIComponent(ver)}/profile/json`;
       }
-      const profileJson = await fetchJson(profileUrl);
+      if (loaderType === 'quilt') {
+        return `https://meta.quiltmc.org/v3/versions/loader/${encodeURIComponent(mcVersion)}/${encodeURIComponent(ver)}/profile/json`;
+      }
+      return `https://meta.legacyfabric.net/v2/versions/loader/${encodeURIComponent(mcVersion)}/${encodeURIComponent(ver)}/profile/json`;
+    };
+    const isValidLoaderJson = (p) => {
+      try {
+        if (!fs.existsSync(p)) return false;
+        const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+        return Boolean(parsed && typeof parsed.mainClass === 'string' && parsed.mainClass.trim() && Array.isArray(parsed.libraries));
+      } catch (_) {
+        return false;
+      }
+    };
+
+    let customId = `${loaderType}-loader-${loaderVer}-${mcVersion}`;
+    let versionDir = path.join(gameDir, 'versions', customId);
+    let jsonPath = path.join(versionDir, `${customId}.json`);
+
+    if (!isValidLoaderJson(jsonPath)) {
+      onStatus?.(`Đang đồng bộ Core ${loaderType.toUpperCase()} (${loaderVer}) cho ${mcVersion}...`);
+      let profileJson = null;
+      try {
+        profileJson = await fetchJson(buildProfileUrl(loaderVer));
+      } catch (firstErr) {
+        // If a stale saved loaderVer returned 400/404, auto-fallback to latest valid build for this mcVersion
+        const status = Number(firstErr?.statusCode) || 0;
+        if (status === 400 || status === 404) {
+          const freshBuilds = await fetchLoaderVersions(mcVersion, loaderType).catch(() => []);
+          const fallbackVer = freshBuilds[0]?.version;
+          if (fallbackVer && fallbackVer !== loaderVer) {
+            loaderVer = fallbackVer;
+            customId = `${loaderType}-loader-${loaderVer}-${mcVersion}`;
+            versionDir = path.join(gameDir, 'versions', customId);
+            jsonPath = path.join(versionDir, `${customId}.json`);
+            if (isValidLoaderJson(jsonPath)) {
+              return { type: 'customJson', customId };
+            }
+            onStatus?.(`🔄 Tự động đổi sang bản ${loaderType.toUpperCase()} mới nhất (${loaderVer}) cho ${mcVersion}...`);
+            profileJson = await fetchJson(buildProfileUrl(loaderVer));
+          } else {
+            throw firstErr;
+          }
+        } else {
+          throw firstErr;
+        }
+      }
+      if (!profileJson || typeof profileJson.mainClass !== 'string' || !Array.isArray(profileJson.libraries)) {
+        throw new Error(`Tệp cấu hình ${loaderType.toUpperCase()} tải về bị thiếu trường dữ liệu (mainClass/libraries).`);
+      }
       profileJson.id = customId;
-      fs.mkdirSync(versionDir, { recursive: true });
-      fs.writeFileSync(jsonPath, JSON.stringify(profileJson, null, 2), 'utf8');
+      writeFileAtomicSync(jsonPath, JSON.stringify(profileJson, null, 2), 'utf8');
     }
     return { type: 'customJson', customId };
   }
@@ -1269,7 +2021,8 @@ async function prepareCustomLoaderJson(gameDir, mcVersion, loaderType, loaderVer
     const fullForgeVer = `${mcVersion}-${loaderVer}`;
     const forgeDir = path.join(gameDir, 'forge-installers');
     const installerJar = path.join(forgeDir, `forge-${fullForgeVer}-installer.jar`);
-    if (!fs.existsSync(installerJar)) {
+    if (!fs.existsSync(installerJar) || !isQuickFileNotCorrupt(installerJar)) {
+      try { if (fs.existsSync(installerJar)) fs.unlinkSync(installerJar); } catch (_) {}
       onStatus?.(`Đang tải gói Forge Core ${fullForgeVer}...`);
       const legacySuffix = `${mcVersion}-${loaderVer}-${mcVersion}`;
       await downloadFirstAvailable([
@@ -1290,7 +2043,8 @@ async function prepareCustomLoaderJson(gameDir, mcVersion, loaderType, loaderVer
     const forgeDir = path.join(gameDir, 'forge-installers');
     const isLegacyNeo = compareMcVersions(mcVersion, '1.20.2') < 0;
     const installerJar = path.join(forgeDir, isLegacyNeo ? `neoforge-legacy-${mcVersion}-${loaderVer}-installer.jar` : `neoforge-${loaderVer}-installer.jar`);
-    if (!fs.existsSync(installerJar)) {
+    if (!fs.existsSync(installerJar) || !isQuickFileNotCorrupt(installerJar)) {
+      try { if (fs.existsSync(installerJar)) fs.unlinkSync(installerJar); } catch (_) {}
       onStatus?.(`Đang tải gói NeoForge Core ${loaderVer} cho ${mcVersion}...`);
       const urls = isLegacyNeo
         ? [`https://maven.neoforged.net/releases/net/neoforged/forge/${mcVersion}-${loaderVer}/forge-${mcVersion}-${loaderVer}-installer.jar`]
@@ -1851,7 +2605,7 @@ function readModsMetaManifest(modsFolder) {
 function writeModsMetaManifest(modsFolder, metaObj) {
   const metaPath = path.join(modsFolder, '.aether-mods-meta.json');
   try {
-    fs.writeFileSync(metaPath, JSON.stringify(metaObj, null, 2), 'utf8');
+    writeFileAtomicSync(metaPath, JSON.stringify(metaObj, null, 2), 'utf8');
   } catch (_) {}
 }
 
@@ -6008,14 +6762,33 @@ function listLocalAddons(gameDir, folderType = 'mods') {
 function toggleLocalAddon(gameDir, folderType, fileName) {
   const rootDir = gameDir && gameDir.trim() ? gameDir.trim() : getDefaultGameDir();
   const safeFolder = ['mods', 'shaderpacks', 'resourcepacks'].includes(folderType) ? folderType : 'mods';
-  const cleanBase = path.basename(fileName);
-  const fullPath = path.join(rootDir, safeFolder, cleanBase);
-  if (!fs.existsSync(fullPath)) return { ok: false };
+  const cleanBase = path.basename(String(fileName || '').trim());
+  if (!cleanBase || cleanBase === '.' || cleanBase === '..') {
+    return { ok: false, error: 'Tên tệp không hợp lệ.' };
+  }
+  const folderDir = path.join(rootDir, safeFolder);
+  const fullPath = path.join(folderDir, cleanBase);
   const isDisabled = cleanBase.toLowerCase().endsWith('.disabled');
   const nextName = isDisabled ? cleanBase.replace(/\.disabled$/i, '') : `${cleanBase}.disabled`;
-  fs.renameSync(fullPath, path.join(rootDir, safeFolder, nextName));
+  const nextPath = path.join(folderDir, nextName);
+  if (!fs.existsSync(fullPath)) {
+    // Idempotent check: if target state already exists on disk, treat as already in desired state
+    if (fs.existsSync(nextPath)) {
+      if (safeFolder === 'mods') setModUserDisabledFlags(folderDir, cleanBase, !isDisabled);
+      return { ok: true, newName: nextName, enabled: isDisabled, alreadyInState: true };
+    }
+    return { ok: false, error: `Không tìm thấy tệp "${cleanBase}" trong thư mục ${safeFolder}/.` };
+  }
+  try {
+    if (fs.existsSync(nextPath)) {
+      fs.unlinkSync(nextPath);
+    }
+    fs.renameSync(fullPath, nextPath);
+  } catch (err) {
+    return { ok: false, error: `Không thể đổi trạng thái "${cleanBase}" (tệp có thể đang bị Minecraft sử dụng): ${err.message}` };
+  }
   if (safeFolder === 'mods') {
-    setModUserDisabledFlags(path.join(rootDir, 'mods'), cleanBase, !isDisabled);
+    setModUserDisabledFlags(folderDir, cleanBase, !isDisabled);
   }
   return { ok: true, newName: nextName, enabled: isDisabled };
 }
@@ -6023,9 +6796,17 @@ function toggleLocalAddon(gameDir, folderType, fileName) {
 function deleteLocalAddon(gameDir, folderType, fileName) {
   const rootDir = gameDir && gameDir.trim() ? gameDir.trim() : getDefaultGameDir();
   const safeFolder = ['mods', 'shaderpacks', 'resourcepacks'].includes(folderType) ? folderType : 'mods';
-  const fullPath = path.join(rootDir, safeFolder, path.basename(fileName));
-  if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
-  return { ok: true };
+  const cleanBase = path.basename(String(fileName || '').trim());
+  if (!cleanBase || cleanBase === '.' || cleanBase === '..') {
+    return { ok: false, error: 'Tên tệp không hợp lệ.' };
+  }
+  const fullPath = path.join(rootDir, safeFolder, cleanBase);
+  try {
+    if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: `Không thể xóa "${cleanBase}": ${err.message}` };
+  }
 }
 
 const _verifiedRustWorkspaces = new Map();
@@ -6878,6 +7659,33 @@ async function resolveMicrosoftLaunchProfile(msProfile, {
 }
 
 async function launchMinecraft(config, callbacks = {}) {
+  const launchAbortController = new AbortController();
+  activeLaunchAbortControllers.add(launchAbortController);
+  const externalSignal = callbacks?.signal || callbacks?.abortSignal || null;
+  const onExternalAbort = () => {
+    try { launchAbortController.abort(createLaunchCancelledError()); } catch (_) {}
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  try {
+    return await launchAbortStorage.run(
+      launchAbortController.signal,
+      () => launchMinecraftInner(config, callbacks, launchAbortController)
+    );
+  } finally {
+    activeLaunchAbortControllers.delete(launchAbortController);
+    if (externalSignal) {
+      try { externalSignal.removeEventListener('abort', onExternalAbort); } catch (_) {}
+    }
+  }
+}
+
+async function launchMinecraftInner(config, callbacks = {}, launchAbortController = new AbortController()) {
   const {
     authMode = 'crack',
     username = 'StevePlayer',
@@ -6912,6 +7720,17 @@ async function launchMinecraft(config, callbacks = {}) {
   let effectiveWorldFolder = worldFolderName;
 
   fastSkipEnabled = Boolean(fastSkipHash);
+  manualForceKilled = false;
+  const checkCancelled = () => {
+    const cbCancelled = typeof callbacks.isCancelled === 'function' && callbacks.isCancelled();
+    if (cbCancelled || launchAbortController.signal.aborted) {
+      if (!launchAbortController.signal.aborted) {
+        try { launchAbortController.abort(createLaunchCancelledError()); } catch (_) {}
+      }
+      throw createLaunchCancelledError();
+    }
+  };
+  checkCancelled();
 
   const rootDir = gameDir && gameDir.trim() ? gameDir.trim() : getDefaultGameDir();
   if (!fs.existsSync(rootDir)) {
@@ -7090,6 +7909,7 @@ async function launchMinecraft(config, callbacks = {}) {
         } catch (_) {}
       }
     }
+    checkCancelled();
     return await launchHorizonRustClient({
       config: { ...config, mcVersion: '26.3', requestedMcVersion: resolvedRustMcVersion, loaderType: normalizedCore },
       rootDir,
@@ -7164,6 +7984,7 @@ async function launchMinecraft(config, callbacks = {}) {
       }
     } catch (_) {}
   }
+  checkCancelled();
 
   // v40.9.2 PRO: Auto-equip 1-Click OptiFine Parity Mods when launching with OptiFine Core (0s overhead if already equipped)
   if (optifineRuntimePlan?.mode === 'auto-parity' && ['fabric', 'forge', 'neoforge', 'quilt'].includes(effectiveLoaderType)) {
@@ -7207,6 +8028,7 @@ async function launchMinecraft(config, callbacks = {}) {
       configureCrackSkinSupport(gameDirectory);
       detachAetherSkinSyncResourcePack(gameDirectory);
     } catch (_) {}
+    checkCancelled();
   }
 
   // v42.4.0 PRO: Turbo Smooth Core™ v5 — auto-apply era-aware 6-layer deep game & mod config optimization (1.8.9 -> 26.3)
@@ -7232,6 +8054,7 @@ async function launchMinecraft(config, callbacks = {}) {
     } catch (_) {}
   }
 
+  checkCancelled();
   const loaderPrep = optifineRuntimePlan?.customPrep || await prepareCustomLoaderJson(
     rootDir,
     mcVersion,
@@ -7239,6 +8062,7 @@ async function launchMinecraft(config, callbacks = {}) {
     effectiveLoaderVersion,
     callbacks.onStatus
   );
+  checkCancelled();
 
   // v40.0: MCLC lưu cache Forge JSON theo phiên bản MC → xóa cache khi đổi bản Forge/NeoForge khác
   if (loaderPrep?.type === 'forgeJar') {
@@ -7256,6 +8080,7 @@ async function launchMinecraft(config, callbacks = {}) {
   }
 
   const resolvedJava = await ensureJavaRuntime(rootDir, mcVersion, javaPath, callbacks.onStatus);
+  checkCancelled();
   const totalMemGB = Math.round((os.totalmem() / 1073741824) * 10) / 10;
   const freeMemGBNow = Math.round((os.freemem() / 1073741824) * 10) / 10;
   const ramCoach = computeSmartRamAndJvmAdvice({
@@ -7313,6 +8138,7 @@ async function launchMinecraft(config, callbacks = {}) {
   }
 
   const launcher = new Client();
+  launcher._abortSignal = launchAbortController.signal;
 
   const maxHeapMB = Math.max(1024, Math.round(effectiveRamGB * 1024));
   const minHeapMB = (totalMemGB >= 16 && freeMemGBNow >= effectiveRamGB + 2.5)
@@ -7322,6 +8148,7 @@ async function launchMinecraft(config, callbacks = {}) {
   const launchOpts = {
     authorization,
     root: rootDir,
+    abortSignal: launchAbortController.signal,
     version: {
       number: mcVersion,
       type: mcVersion.includes('w') || mcVersion.includes('pre') || mcVersion.includes('rc') ? 'snapshot' : 'release'
@@ -7409,10 +8236,55 @@ async function launchMinecraft(config, callbacks = {}) {
     launchOpts.forge = loaderPrep.installerJar;
   }
 
+  // Self-heal corrupt cached client .jar before MCLC skips getJar() on fs.existsSync()
+  const verJarCandidates = [path.join(rootDir, 'versions', mcVersion, `${mcVersion}.jar`)];
+  if (loaderPrep?.type === 'customJson' && loaderPrep.customId) {
+    verJarCandidates.push(path.join(rootDir, 'versions', loaderPrep.customId, `${loaderPrep.customId}.jar`));
+  }
+  for (const candJar of verJarCandidates) {
+    try {
+      if (fs.existsSync(candJar) && !isQuickFileNotCorrupt(candJar)) {
+        fs.unlinkSync(candJar);
+      }
+    } catch (_) {}
+  }
+
   let gameWindowNotified = false;
+  let gracefulStopping = false;
+  let sawFatalCrashInStream = false;
+  let closeEmitted = false;
+  let processSpawned = false;
+  let spawnedProc = null;
+  let prematureCloseCode = null;
+  let lastMclcError = '';
   const emitGameLog = createLogThrottle((l) => callbacks.onLog?.(l), 150);
 
-  launcher.on('debug', (msg) => emitGameLog(`[DEBUG] ${msg}`));
+  const finalizeCloseOnce = (rawCode) => {
+    if (closeEmitted) return;
+    closeEmitted = true;
+    if (fastExitTimer && (!spawnedProc || activeMcProcess === spawnedProc)) {
+      clearTimeout(fastExitTimer);
+      fastExitTimer = null;
+    }
+    if (!spawnedProc || activeMcProcess === spawnedProc) {
+      activeMcProcess = null;
+    }
+    if (!spawnedProc || global.__activeMcProcess === spawnedProc) {
+      global.__activeMcProcess = null;
+    }
+    cleanupJavaTempAndTrimRam(rootDir);
+    const effectiveCode = ((gracefulStopping && !sawFatalCrashInStream) || manualForceKilled) ? 0 : rawCode;
+    callbacks.onClose?.(effectiveCode);
+  };
+
+  launcher.on('debug', (msg) => {
+    const text = String(msg || '');
+    emitGameLog(`[DEBUG] ${text}`);
+    const failMatch = text.match(/\[MCLC\]:\s*(?:Failed to start due to|Couldn't start Minecraft due to:?)\s*(.+)/i);
+    if (failMatch && failMatch[1]) {
+      lastMclcError = failMatch[1].replace(/,\s*closing\.\.\.\s*$/i, '').trim();
+    }
+  });
   launcher.on('data', (msg) => {
     const line = String(msg).trim();
     emitGameLog(line);
@@ -7432,11 +8304,17 @@ async function launchMinecraft(config, callbacks = {}) {
       callbacks.onGameWindowReady?.();
     }
 
+    if (/---- Minecraft Crash Report ----|java\.lang\.OutOfMemoryError|Uncaught exception in thread|Could not execute entrypoint stage|ModResolutionException|MixinApplyError/i.test(line)) {
+      sawFatalCrashInStream = true;
+    }
+
     if (line.includes('Render thread/INFO]: Stopping!')) {
+      gracefulStopping = true;
       if (!fastExitTimer) {
+        // Give large modded worlds up to 25s to flush chunks/FastQuit/Xaero cleanly before cleaning up a hung JVM
         fastExitTimer = setTimeout(() => {
-          forceKillMinecraft();
-        }, 4500);
+          forceKillMinecraft({ onlyTracked: true, markManual: false });
+        }, 25000);
       }
     }
   });
@@ -7461,16 +8339,15 @@ async function launchMinecraft(config, callbacks = {}) {
   });
 
   launcher.on('close', (code) => {
-    if (fastExitTimer) {
-      clearTimeout(fastExitTimer);
-      fastExitTimer = null;
+    // Ignore MCLC pre-spawn close(1) (e.g. checkJava failure before returning null) so launchMinecraft throws cleanly once
+    if (!processSpawned) {
+      prematureCloseCode = code;
+      return;
     }
-    activeMcProcess = null;
-    global.__activeMcProcess = null;
-    cleanupJavaTempAndTrimRam();
-    callbacks.onClose?.(code);
+    finalizeCloseOnce(code);
   });
 
+  checkCancelled();
   callbacks.onStatus?.(`Đang khởi chạy Minecraft ${mcVersion} (${loaderType.toUpperCase()}) • Java: ${path.basename(path.dirname(path.dirname(resolvedJava)) || 'Java')}...`);
 
   // v40.7 PRO: Auto-inject portable FFmpeg into PATH so Flashback / ReplayMod .MP4 export works out-of-the-box
@@ -7490,6 +8367,38 @@ async function launchMinecraft(config, callbacks = {}) {
   }
 
   const proc = await launcher.launch(launchOpts);
+  checkCancelled();
+  if (!proc || !proc.pid) {
+    if (fastExitTimer && !activeMcProcess) {
+      clearTimeout(fastExitTimer);
+      fastExitTimer = null;
+    }
+    closeEmitted = true;
+    throw new Error(
+      lastMclcError
+        ? `Không thể khởi chạy tiến trình Minecraft: ${lastMclcError}`
+        : `Không thể khởi chạy tiến trình Minecraft ${mcVersion} (${loaderType.toUpperCase()}). Hãy kiểm tra lại Java hoặc bấm Bác Sĩ Crash để sửa bộ đệm!`
+    );
+  }
+
+  spawnedProc = proc;
+
+  // Always attach child process error handler so spawn failures never crash Electron main process
+  proc.on('error', (spawnErr) => {
+    callbacks.onLog?.(`[Java Spawn Error] ${spawnErr?.message || spawnErr}`);
+    if (processSpawned) finalizeCloseOnce(-1);
+  });
+
+  if (typeof callbacks.isCancelled === 'function' && callbacks.isCancelled()) {
+    // Kill ONLY this stale late-spawned process locally — never clobber a newer session's activeMcProcess or manualForceKilled!
+    closeEmitted = true;
+    killTrackedProcess(proc);
+    const cancelErr = new Error('Đã hủy khởi động Minecraft theo yêu cầu.');
+    cancelErr.code = 'LAUNCH_CANCELLED';
+    throw cancelErr;
+  }
+
+  processSpawned = true;
   if (proc?.pid && typeof os.setPriority === 'function') {
     try {
       os.setPriority(proc.pid, os.constants?.priority?.PRIORITY_ABOVE_NORMAL ?? -6);
@@ -7497,6 +8406,10 @@ async function launchMinecraft(config, callbacks = {}) {
   }
   activeMcProcess = proc;
   global.__activeMcProcess = proc;
+
+  if (prematureCloseCode !== null) {
+    finalizeCloseOnce(prematureCloseCode);
+  }
 
   return proc;
 }
@@ -8128,17 +9041,26 @@ async function verifyFileHash(filePath, { sha1, sha512, md5, size } = {}) {
   }
 }
 
-async function downloadVerified(urls, destPath, hashes = {}, attempts = 3) {
+async function downloadVerified(urls, destPath, hashes = {}, attempts = 3, options = null) {
+  const signal = (options && options.signal) || getActiveLaunchSignal();
+  throwIfAborted(signal);
   const list = (Array.isArray(urls) ? urls : [urls]).filter(Boolean).map(normalizePackUrl);
   if (!list.length) throw new Error(`Không có link tải cho ${path.basename(destPath)}`);
   if (fs.existsSync(destPath) && (await verifyFileHash(destPath, hashes))) return destPath;
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
   let lastErr = null;
   for (let round = 0; round < attempts; round++) {
+    throwIfAborted(signal);
     for (const url of list) {
+      throwIfAborted(signal);
       const tmp = `${destPath}.part`;
       try {
         const ctrl = new AbortController();
+        const onParentAbort = () => ctrl.abort(createLaunchCancelledError());
+        if (signal) {
+          if (signal.aborted) throw createLaunchCancelledError();
+          signal.addEventListener('abort', onParentAbort, { once: true });
+        }
         const timer = setTimeout(() => ctrl.abort(), 180000);
         let res;
         try {
@@ -8147,30 +9069,53 @@ async function downloadVerified(urls, destPath, hashes = {}, attempts = 3) {
           await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmp));
         } finally {
           clearTimeout(timer);
+          if (signal) {
+            try { signal.removeEventListener('abort', onParentAbort); } catch (_) {}
+          }
         }
+        throwIfAborted(signal);
         if (!(await verifyFileHash(tmp, hashes))) throw new Error('Sai mã kiểm tra (hash)');
-        try { fs.rmSync(destPath, { force: true }); } catch (_) {}
-        fs.renameSync(tmp, destPath);
+        if (!hashes?.sha512 && !hashes?.sha1 && !hashes?.md5 && /\.(jar|zip|mrpack|json)$/i.test(destPath) && !isQuickFileNotCorrupt(tmp, destPath)) {
+          throw new Error('Tệp tải về bị hỏng định dạng');
+        }
+        try {
+          fs.renameSync(tmp, destPath);
+        } catch (_) {
+          fs.copyFileSync(tmp, destPath);
+          try { fs.unlinkSync(tmp); } catch (_) {}
+        }
         return destPath;
       } catch (e) {
         lastErr = e;
         try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+        if (isAbortOrCancelledError(e, signal)) throw createLaunchCancelledError();
       }
     }
-    await new Promise((r) => setTimeout(r, 700 * (round + 1)));
+    await sleepMs(700 * (round + 1), signal);
   }
   throw new Error(`Không tải được ${path.basename(destPath)}: ${lastErr?.message || 'lỗi mạng'}`);
 }
 
-async function runPool(items, limit, worker) {
+async function runPool(items, limit, worker, options = null) {
+  const signal = (options && options.signal) || getActiveLaunchSignal();
+  throwIfAborted(signal);
   let idx = 0;
+  let firstErr = null;
   const runners = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
     while (idx < items.length) {
+      if (firstErr || signal?.aborted) break;
       const my = idx++;
-      await worker(items[my], my);
+      try {
+        await worker(items[my], my);
+      } catch (err) {
+        if (!firstErr) firstErr = err;
+        break;
+      }
     }
   });
   await Promise.all(runners);
+  if (firstErr) throw firstErr;
+  throwIfAborted(signal);
 }
 
 function safeJoin(root, rel) {
@@ -10160,12 +11105,19 @@ async function prepareCoopHostMods({
    5) Thư Viện Ảnh Chụp Trong Game (listLocalScreenshots / deleteLocalScreenshot)
    ============================================================================ */
 
-function postModrinthJson(apiPath, bodyObj, timeout = 8000) {
+function postModrinthJsonOnce(apiPath, bodyObj, timeout = 15000) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      fn(val);
+    };
     const payload = Buffer.from(JSON.stringify(bodyObj || {}), 'utf8');
     const req = https.request(
       `https://api.modrinth.com${apiPath}`,
       {
+        agent: httpsKeepAliveAgent,
         method: 'POST',
         headers: {
           'User-Agent': PACK_UA,
@@ -10175,29 +11127,52 @@ function postModrinthJson(apiPath, bodyObj, timeout = 8000) {
         timeout
       },
       (res) => {
+        res.on('error', (err) => done(reject, err));
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
           if (res.statusCode < 200 || res.statusCode >= 300) {
-            return reject(new Error(`Modrinth HTTP ${res.statusCode}`));
+            const httpErr = new Error(`Modrinth HTTP ${res.statusCode}`);
+            httpErr.statusCode = res.statusCode;
+            const retryAfter = Number(res.headers['retry-after']) || 0;
+            if (retryAfter > 0) httpErr.retryAfterMs = Math.min(10000, retryAfter * 1000);
+            return done(reject, httpErr);
           }
           try {
-            resolve(JSON.parse(text));
+            done(resolve, JSON.parse(text));
           } catch (e) {
-            reject(e);
+            done(reject, e);
           }
         });
       }
     );
-    req.on('error', reject);
+    req.on('error', (err) => done(reject, err));
     req.on('timeout', () => {
-      req.destroy();
-      reject(new Error('Timeout'));
+      const tErr = new Error('Timeout');
+      tErr.code = 'ETIMEDOUT';
+      req.destroy(tErr);
     });
     req.write(payload);
     req.end();
   });
+}
+
+async function postModrinthJson(apiPath, bodyObj, timeout = 15000) {
+  const maxAttempts = 3;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await postModrinthJsonOnce(apiPath, bodyObj, timeout);
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= maxAttempts || !isRetryableNetworkError(err, err?.statusCode)) {
+        throw err;
+      }
+      await sleepMs(err?.retryAfterMs || (400 * Math.pow(2, attempt - 1)));
+    }
+  }
+  throw lastErr;
 }
 
 async function lookupModrinthBySha1Map(filePaths) {
@@ -10207,20 +11182,26 @@ async function lookupModrinthBySha1Map(filePaths) {
   for (const fp of filePaths || []) {
     try {
       if (!fs.existsSync(fp)) continue;
-      const buf = fs.readFileSync(fp);
-      const h = crypto.createHash('sha1').update(buf).digest('hex');
+      const h = await hashFileAsync(fp, 'sha1');
+      if (!h) continue;
       hashToFile[h] = fp;
       fileToHash[fp] = h;
       hashes.push(h);
     } catch (_) {}
   }
   if (!hashes.length) return { byHash: {}, fileToHash };
-  try {
-    const byHash = await postModrinthJson('/v2/version_files', { hashes, algorithm: 'sha1' });
-    return { byHash: byHash && typeof byHash === 'object' ? byHash : {}, fileToHash };
-  } catch (_) {
-    return { byHash: {}, fileToHash };
+  const mergedByHash = {};
+  const chunkSize = 50;
+  for (let i = 0; i < hashes.length; i += chunkSize) {
+    const batch = hashes.slice(i, i + chunkSize);
+    try {
+      const part = await postModrinthJson('/v2/version_files', { hashes: batch, algorithm: 'sha1' });
+      if (part && typeof part === 'object') {
+        Object.assign(mergedByHash, part);
+      }
+    } catch (_) {}
   }
+  return { byHash: mergedByHash, fileToHash };
 }
 
 const COMMON_MODID_TO_MODRINTH_SLUG = {
@@ -10829,11 +11810,133 @@ async function syncCoopModBasket({ gameDir, instanceDir, mcVersion = '1.21.4', l
   };
 }
 
-function analyzeMinecraftCrash({ gameDir, instanceDir, mcVersion = '1.21.4', loaderType = 'fabric', ramGB = 4, consoleLines = [], recentLogs = '', exitCode = 0 }) {
-  const rawExit = (exitCode === null || exitCode === undefined) ? 0 : Number(exitCode);
+function repairLaunchCache({ gameDir, instanceDir, mcVersion = '', loaderType = '' } = {}) {
+  const baseRoot = gameDir && String(gameDir).trim() ? String(gameDir).trim() : getDefaultGameDir();
+  const targetDir = (instanceDir && fs.existsSync(instanceDir)) ? instanceDir : baseRoot;
+  const removed = [];
+  const quarantinedMods = [];
+
+  const safeUnlink = (fp, label) => {
+    try {
+      if (fs.existsSync(fp)) {
+        fs.unlinkSync(fp);
+        removed.push(label || path.basename(fp));
+      }
+    } catch (_) {}
+  };
+
+  const isTempArtifact = (name) => /\.(?:part|partial|tmp)(?:\.|$)/i.test(name);
+
+  // 1. Clean corrupt/0-byte version JSONs & jars in versions/ (especially matching target mcVersion)
+  const versionsDir = path.join(baseRoot, 'versions');
+  if (fs.existsSync(versionsDir)) {
+    try {
+      for (const verFolder of fs.readdirSync(versionsDir)) {
+        if (mcVersion && !verFolder.includes(mcVersion) && verFolder !== mcVersion) continue;
+        const vPath = path.join(versionsDir, verFolder);
+        let st = null;
+        try { st = fs.statSync(vPath); } catch (_) {}
+        if (!st || !st.isDirectory()) continue;
+        for (const f of fs.readdirSync(vPath)) {
+          const full = path.join(vPath, f);
+          if (isTempArtifact(f)) {
+            safeUnlink(full, `versions/${verFolder}/${f}`);
+          } else if (/\.(json|jar)$/i.test(f) && !isQuickFileNotCorrupt(full)) {
+            safeUnlink(full, `versions/${verFolder}/${f}`);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 2. Clean corrupt / truncated / .part library jars in libraries/
+  const libsDir = path.join(baseRoot, 'libraries');
+  const walkAndCleanLibs = (dir, depth = 0) => {
+    if (depth > 8 || !fs.existsSync(dir)) return;
+    let ents = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    for (const ent of ents) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walkAndCleanLibs(full, depth + 1);
+      } else if (ent.isFile()) {
+        if (isTempArtifact(ent.name)) {
+          safeUnlink(full, path.relative(baseRoot, full));
+        } else if (/\.jar$/i.test(ent.name) && !isQuickFileNotCorrupt(full)) {
+          safeUnlink(full, path.relative(baseRoot, full));
+        }
+      }
+    }
+  };
+  walkAndCleanLibs(libsDir);
+
+  // 3. Clean corrupt JSON caches in cache/json and assets/indexes
+  for (const jsonDir of [path.join(baseRoot, 'cache', 'json'), path.join(baseRoot, 'assets', 'indexes')]) {
+    if (!fs.existsSync(jsonDir)) continue;
+    try {
+      for (const f of fs.readdirSync(jsonDir)) {
+        const full = path.join(jsonDir, f);
+        if (isTempArtifact(f) || (/\.json$/i.test(f) && !isQuickFileNotCorrupt(full))) {
+          safeUnlink(full, path.relative(baseRoot, full));
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 4. Clean ForgeWrapper cached version.json & corrupt forge-installers/ jars
+  if (mcVersion && ['forge', 'neoforge'].includes(String(loaderType || '').toLowerCase())) {
+    const fwJson = path.join(baseRoot, 'forge', mcVersion, 'version.json');
+    if (fs.existsSync(fwJson) && !isQuickFileNotCorrupt(fwJson)) {
+      safeUnlink(fwJson, `forge/${mcVersion}/version.json`);
+    }
+  }
+  const forgeInstallersDir = path.join(baseRoot, 'forge-installers');
+  if (fs.existsSync(forgeInstallersDir)) {
+    try {
+      for (const f of fs.readdirSync(forgeInstallersDir)) {
+        const full = path.join(forgeInstallersDir, f);
+        if (isTempArtifact(f) || (/\.jar$/i.test(f) && !isQuickFileNotCorrupt(full))) {
+          safeUnlink(full, `forge-installers/${f}`);
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 5. Quarantine any corrupt / 0-byte .jar files in active mods/ folder and purge stray .part files
+  const modsDir = path.join(targetDir, 'mods');
+  if (fs.existsSync(modsDir)) {
+    try {
+      for (const f of fs.readdirSync(modsDir)) {
+        const full = path.join(modsDir, f);
+        if (isTempArtifact(f)) {
+          safeUnlink(full, `mods/${f}`);
+        } else if (/\.jar$/i.test(f) && !isQuickFileNotCorrupt(full)) {
+          try {
+            const dst = `${full}.disabled`;
+            if (fs.existsSync(dst)) fs.unlinkSync(dst);
+            fs.renameSync(full, dst);
+            quarantinedMods.push(f);
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
+
+  return {
+    ok: true,
+    removed,
+    quarantinedMods,
+    totalFixed: removed.length + quarantinedMods.length
+  };
+}
+
+function analyzeMinecraftCrash({ gameDir, instanceDir, mcVersion = '1.21.4', loaderType = 'fabric', ramGB = 4, consoleLines = [], recentLogs = '', exitCode = 0, launchError = '' }) {
+  const launchErrText = String(launchError || '').trim();
+  const isLaunchError = Boolean(launchErrText) || String(exitCode || '').toUpperCase() === 'LAUNCH_ERR';
+  const rawExit = (exitCode === null || exitCode === undefined || isLaunchError) ? (isLaunchError ? -1 : 0) : Number(exitCode);
   const numericExit = (Number.isFinite(rawExit) && rawExit > 0x7FFFFFFF && rawExit <= 0xFFFFFFFF)
     ? (rawExit | 0)
-    : (Number.isFinite(rawExit) ? rawExit : 0);
+    : (Number.isFinite(rawExit) ? rawExit : (isLaunchError ? -1 : 0));
   const rootDir = (instanceDir && fs.existsSync(instanceDir))
     ? instanceDir
     : (gameDir && String(gameDir).trim() ? String(gameDir).trim() : getDefaultGameDir());
@@ -10841,46 +11944,81 @@ function analyzeMinecraftCrash({ gameDir, instanceDir, mcVersion = '1.21.4', loa
 
   let crashReportText = '';
   let crashFilePath = '';
-  const crashDir = path.join(rootDir, 'crash-reports');
-  if (fs.existsSync(crashDir)) {
+  let hsErrText = '';
+  let hsErrPath = '';
+  let latestLogText = '';
+
+  // For pre-launch failures (LAUNCH_ERR), Minecraft's JVM never started for this attempt —
+  // never pollute pre-launch diagnosis with crash-reports / hs_err / latest.log from an earlier session!
+  if (!isLaunchError) {
+    const crashDir = path.join(rootDir, 'crash-reports');
+    if (fs.existsSync(crashDir)) {
+      try {
+        const files = fs.readdirSync(crashDir)
+          .filter((f) => f.endsWith('.txt') || f.endsWith('.log'))
+          .map((f) => {
+            const full = path.join(crashDir, f);
+            let mtimeMs = 0;
+            try { mtimeMs = fs.statSync(full).mtimeMs; } catch (_) {}
+            return { name: f, full, mtimeMs };
+          })
+          .sort((a, b) => b.mtimeMs - a.mtimeMs);
+        const maxCrashAgeMs = numericExit !== 0 ? 15 * 60 * 1000 : 5 * 60 * 1000;
+        if (files.length > 0 && (Date.now() - files[0].mtimeMs < maxCrashAgeMs)) {
+          crashFilePath = files[0].full;
+          crashReportText = fs.readFileSync(files[0].full, 'utf8').slice(0, 28000);
+        }
+      } catch (_) {}
+    }
+
+    // Also check recent JVM native crash dumps (hs_err_pid*.log) in rootDir
     try {
-      const files = fs.readdirSync(crashDir)
-        .filter((f) => f.endsWith('.txt') || f.endsWith('.log'))
-        .map((f) => {
-          const full = path.join(crashDir, f);
-          let mtimeMs = 0;
-          try { mtimeMs = fs.statSync(full).mtimeMs; } catch (_) {}
-          return { name: f, full, mtimeMs };
-        })
-        .sort((a, b) => b.mtimeMs - a.mtimeMs);
-      const maxCrashAgeMs = numericExit !== 0 ? 15 * 60 * 1000 : 5 * 60 * 1000;
-      if (files.length > 0 && (Date.now() - files[0].mtimeMs < maxCrashAgeMs)) {
-        crashFilePath = files[0].full;
-        crashReportText = fs.readFileSync(files[0].full, 'utf8').slice(0, 28000);
+      if (fs.existsSync(rootDir)) {
+        const hsFiles = fs.readdirSync(rootDir)
+          .filter((f) => /^hs_err_pid\d+\.log$/i.test(f))
+          .map((f) => {
+            const full = path.join(rootDir, f);
+            let mtimeMs = 0;
+            try { mtimeMs = fs.statSync(full).mtimeMs; } catch (_) {}
+            return { name: f, full, mtimeMs };
+          })
+          .sort((a, b) => b.mtimeMs - a.mtimeMs);
+        const maxHsAgeMs = numericExit !== 0 ? 15 * 60 * 1000 : 5 * 60 * 1000;
+        if (hsFiles.length > 0 && (Date.now() - hsFiles[0].mtimeMs < maxHsAgeMs)) {
+          hsErrPath = hsFiles[0].full;
+          hsErrText = fs.readFileSync(hsFiles[0].full, 'utf8').slice(0, 6000);
+        }
       }
     } catch (_) {}
+
+    const latestLogPath = path.join(rootDir, 'logs', 'latest.log');
+    if (fs.existsSync(latestLogPath)) {
+      try {
+        const st = fs.statSync(latestLogPath);
+        const ageMs = Date.now() - st.mtimeMs;
+        // Never blame an ancient latest.log from days ago for today's failure!
+        const maxLogAgeMs = numericExit !== 0 ? 30 * 60 * 1000 : 10 * 60 * 1000;
+        if (ageMs < maxLogAgeMs) {
+          const raw = fs.readFileSync(latestLogPath, 'utf8');
+          latestLogText = raw.slice(-24000);
+        }
+      } catch (_) {}
+    }
   }
 
-  let latestLogText = '';
-  const latestLogPath = path.join(rootDir, 'logs', 'latest.log');
-  if (fs.existsSync(latestLogPath)) {
-    try {
-      const st = fs.statSync(latestLogPath);
-      // Only trust latest.log for crash regexes if an actual crash just occurred OR latest.log was modified recently (<20 mins)
-      if (numericExit !== 0 || (Date.now() - st.mtimeMs < 20 * 60 * 1000)) {
-        const raw = fs.readFileSync(latestLogPath, 'utf8');
-        latestLogText = raw.slice(-24000);
-      }
-    } catch (_) {}
-  }
+  // Strip "-- System Details --" / "Fabric Mods:" list so innocent installed mods in the system summary are never falsely accused!
+  const crashReportErrorHead = crashReportText
+    ? crashReportText.split(/\r?\n--\s*System Details\s*--|\r?\n\s*Fabric Mods:|\r?\n\s*Mod List:/i)[0]
+    : '';
 
   const joinedConsole = recentLogs
     ? String(recentLogs)
     : (Array.isArray(consoleLines) ? consoleLines.slice(-250).join('\n') : String(consoleLines || ''));
-  const combined = `${crashReportText}\n${latestLogText}\n${joinedConsole}`;
-  const errorOnlyLines = combined
+  const diagnosticConsole = isLaunchError ? '' : joinedConsole;
+  const combined = `${launchErrText}\n${crashReportText}\n${hsErrText}\n${latestLogText}\n${diagnosticConsole}`;
+  const errorOnlyLines = `${launchErrText}\n${crashReportErrorHead}\n${hsErrText}\n${latestLogText}\n${diagnosticConsole}`
     .split(/\r?\n/)
-    .filter((l) => /ERROR|FATAL|Exception|Error:|ModResolution|Incompatible|MixinApply|MixinTransformer|Caused by:|Replace mod|HARD_DEP/i.test(l))
+    .filter((l) => /ERROR|FATAL|Exception|Error:|ModResolution|Incompatible|MixinApply|MixinTransformer|Caused by:|Replace mod|HARD_DEP|Could not create|Unrecognized VM|EXCEPTION_ACCESS_VIOLATION/i.test(l))
     .join('\n');
 
   const causes = [];
@@ -11165,6 +12303,7 @@ function analyzeMinecraftCrash({ gameDir, instanceDir, mcVersion = '1.21.4', loa
   }
 
   // 5. Check Incompatible Mod Version or Mixin Crash from a specific .jar
+  const culpritJarSet = new Set(actions.filter((a) => a.type === 'disable-mod' && a.reason === 'crash-culprit' && a.fileName).map((a) => a.fileName));
   const mentionedJars = new Set();
   const logBadModIdRxs = [
     /Replace mod '[^']+' \(([a-z0-9_-]+)\)/gi,
@@ -11183,13 +12322,16 @@ function analyzeMinecraftCrash({ gameDir, instanceDir, mcVersion = '1.21.4', loa
     }
   }
 
+  const isWildcardSpec = (spec) => !spec || spec === '*' || spec === 'any';
   for (const jarName of activeMods) {
+    if (culpritJarSet.has(jarName)) continue;
     const mEntry = meta[jarName];
     const metaVers = Array.isArray(mEntry?.gameVersions) ? mEntry.gameVersions : [];
     const jarMcVer = extractMcVerFromFilename(jarName);
     const confirmedForTarget = metaVers.includes(mcVersion) || jarMcVer === mcVersion;
     const baseNoExt = jarName.replace(/\.jar$/i, '');
-    if (errorOnlyLines.includes(jarName) || (baseNoExt.length > 5 && crashReportText.includes(baseNoExt))) {
+    // Match ONLY against actual error lines / crash stacktrace head (NEVER the System Details / Fabric Mods list!)
+    if (errorOnlyLines.includes(jarName) || (baseNoExt.length > 5 && crashReportErrorHead.includes(baseNoExt))) {
       mentionedJars.add(jarName);
     }
     if (mEntry?.mcDepSpec && !doesMcVersionSatisfySpec(mcVersion, mEntry.mcDepSpec, { enforceEraBoundary: !confirmedForTarget })) {
@@ -11200,6 +12342,9 @@ function analyzeMinecraftCrash({ gameDir, instanceDir, mcVersion = '1.21.4', loa
       if (!metaVers.includes(mcVersion)) {
         mentionedJars.add(jarName);
       }
+    } else if (!isWildcardSpec(mEntry?.mcDepSpec)) {
+      // Hand-dropped jar with explicit non-wildcard mcDepSpec (e.g. ">=1.21.1") that already satisfied target mcVersion above — do not falsely reject by filename tag!
+      continue;
     } else if (jarMcVer && jarMcVer !== mcVersion) {
       const isMinor21Lib = /^placeholder-api/i.test(jarName) && jarMcVer.startsWith('1.21.') && mcVersion.startsWith('1.21.');
       if (!isMinor21Lib || numericExit !== 0) {
@@ -11233,34 +12378,146 @@ function analyzeMinecraftCrash({ gameDir, instanceDir, mcVersion = '1.21.4', loa
     }
   }
 
-  // 6. Check OpenGL / GPU Driver / Shader crash
-  if (/GLFW error 65542|WGL: The driver does not appear to support OpenGL|atio6axx\.dll|ig7icd64\.dll|nvoglv64\.dll|EXCEPTION_ACCESS_VIOLATION/i.test(combined)) {
+  // 6. Check OpenGL / GPU Driver / Native JVM / NTSTATUS crash
+  const isNtGpuOrAccessViolation = numericExit === -1073741819 || numericExit === -1073740791;
+  if (
+    isNtGpuOrAccessViolation ||
+    /GLFW error 65542|WGL: The driver does not appear to support OpenGL|atio6axx\.dll|ig7icd64\.dll|ig9icd64\.dll|ig11icd64\.dll|nvoglv64\.dll|EXCEPTION_ACCESS_VIOLATION|EXCEPTION_STACK_OVERFLOW|STATUS_STACK_BUFFER_OVERRUN/i.test(combined)
+  ) {
     causes.push({
-      severity: 'medium',
-      title: '🖥️ Lỗi trình điều khiển Card đồ họa (OpenGL / Shader quá nặng)',
-      detail: 'Driver card đồ họa hoặc gói Shader đang bật gặp lỗi bộ nhớ. Bạn có thể tắt tạm gói Shader hoặc đồng bộ lại bộ Mod tối ưu FPS.'
+      severity: 'high',
+      title: `🖥️ Lỗi trình điều khiển Card đồ họa / Native Crash (${numericExit === -1073741819 ? '0xC0000005' : (numericExit === -1073740791 ? '0xC0000409' : 'OpenGL / Driver')})`,
+      detail: 'Driver card đồ họa (NVIDIA/AMD/Intel) hoặc Shader/Mod đồ họa gặp lỗi truy cập bộ nhớ native. Hãy thử tắt tạm gói Shader, cập nhật Driver GPU, hoặc kiểm tra nhật ký kỹ thuật bên dưới.'
     });
   }
 
-  // Always offer 1-Click Sync All Mods & Install Fabric API if on Fabric
+  // 7. Check Corrupt JAR / Library / Version JSON / Missing Main Class
+  if (
+    /ZipException|Invalid CEN header|Invalid LOC header|zip END header not found|error in opening zip file|Could not find or load main class|ZIP integrity|failed integrity check|Unexpected end of JSON|Unexpected token.*JSON/i.test(combined)
+  ) {
+    causes.push({
+      severity: 'high',
+      title: '📦 Phát hiện tệp thư viện / cấu hình phiên bản bị hỏng hoặc tải thiếu',
+      detail: 'Một tệp .jar hoặc .json trong versions/ / libraries/ / mods/ bị lỗi định dạng do rớt mạng khi tải trước đó. Bấm nút "Dọn & Sửa Tệp Bộ Đệm Hỏng" để hệ thống làm sạch và tự tải lại ở lần mở game tới.'
+    });
+    addAction({
+      type: 'repair-cache',
+      label: '🧹 Dọn & Sửa Tệp Thư Viện / Phiên Bản Bị Hỏng (1-Click)'
+    });
+  }
+
+  // 8. Check JVM Startup / Heap Reservation / Severe Low RAM with Heavy Modpack
+  const hasJvmCreateErr = /Could not create the Java Virtual Machine|Unrecognized VM option|Could not reserve enough space|Invalid maximum heap size|There is insufficient memory for the Java Runtime/i.test(combined);
+  if (hasJvmCreateErr) {
+    const isInsufficientMem = /Could not reserve enough space|insufficient memory|Invalid maximum heap size/i.test(combined);
+    causes.push({
+      severity: 'high',
+      title: isInsufficientMem
+        ? `🧠 Máy không đủ RAM trống để cấp phát cho Java (Đang đặt ${ramGB} GB)`
+        : '☕ Java từ chối khởi chạy do tham số JVM hoặc bộ cài Java không tương thích',
+      detail: isInsufficientMem
+        ? 'Hệ điều hành không còn đủ RAM liên tục cho mức RAM đang chọn. Hãy đóng bớt trình duyệt/ứng dụng nặng hoặc bật Cố vấn RAM thông minh.'
+        : 'Java gặp lỗi ngay lúc khởi tạo máy ảo JVM. Hãy cài lại Java chuẩn 64-bit theo đúng phiên bản Minecraft.'
+    });
+    if (!isInsufficientMem) {
+      const neededJava = compareMcVersions(mcVersion, '26.1') >= 0 ? 25 : (compareMcVersions(mcVersion, '1.20.5') >= 0 ? 21 : (compareMcVersions(mcVersion, '1.17') >= 0 ? 17 : 8));
+      addAction({
+        type: 'install-java',
+        major: neededJava,
+        label: `☕ Cài lại Java ${neededJava} chuẩn 64-bit`
+      });
+    }
+  } else if (numericExit !== 0 && !isLaunchError && Number(ramGB) > 0 && Number(ramGB) <= 2 && activeMods.length >= 40 && !actions.some((a) => a.type === 'increase-ram')) {
+    const recRam = Math.min(8, Math.max(4, activeMods.length >= 100 ? 6 : 5));
+    causes.push({
+      severity: 'medium',
+      title: `🧠 RAM đang cấp quá thấp (${ramGB} GB) cho ${activeMods.length} Mod đang bật`,
+      detail: `Chạy ${activeMods.length} Mod với chỉ ${ramGB} GB RAM rất dễ bị tắt đột ngột (Exit -1 / tràn bộ nhớ). Khuyên nâng lên ${recRam} GB RAM.`
+    });
+    addAction({
+      type: 'increase-ram',
+      targetRam: recRam,
+      label: `⚡ Tăng RAM lên ${recRam} GB ngay`
+    });
+  }
+
+  // 9. Explicit pre-launch failure classification (always report concrete pre-launch cause!)
+  if (isLaunchError) {
+    const isNetErr = /ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|socket hang up|Hết thời gian|Download failed|Download timeout|Download truncated|HTTP (408|429|50[0234])/i.test(launchErrText);
+    const isJavaErr = /Couldn't start Minecraft|ENOENT.*java|Không tải được Java|checkJava/i.test(launchErrText);
+    const isLockErr = /EBUSY|EPERM|EACCES|resource busy/i.test(launchErrText);
+    const isLoaderErr = /chưa hỗ trợ phiên bản|HTTP 40[04]/i.test(launchErrText);
+    if (isNetErr) {
+      causes.unshift({
+        severity: 'high',
+        title: '🌐 Lỗi kết nối mạng khi tải dữ liệu Minecraft / Modrinth',
+        detail: `Quá trình tải bị gián đoạn: ${launchErrText}. Hãy kiểm tra kết nối mạng (hoặc tắt VPN/Proxy chập chờn) rồi bấm "Vào Lại Game Ngay" — hệ thống sẽ tự tải lại an toàn.`
+      });
+    } else if (isJavaErr && !actions.some((a) => a.type === 'install-java')) {
+      const neededJava = compareMcVersions(mcVersion, '26.1') >= 0 ? 25 : (compareMcVersions(mcVersion, '1.20.5') >= 0 ? 21 : (compareMcVersions(mcVersion, '1.17') >= 0 ? 17 : 8));
+      causes.unshift({
+        severity: 'high',
+        title: `☕ Không thể khởi chạy Java (Cần Java ${neededJava} 64-bit)`,
+        detail: `Chi tiết lỗi: ${launchErrText}. Bấm nút bên dưới để tự tải lại Java ${neededJava} sạch.`
+      });
+      addAction({
+        type: 'install-java',
+        major: neededJava,
+        label: `☕ Tự tải & cấu hình Java ${neededJava} 64-bit`
+      });
+    } else if (isLockErr) {
+      causes.unshift({
+        severity: 'high',
+        title: '🔒 Tệp game đang bị khóa bởi tiến trình khác hoặc phần mềm diệt virus',
+        detail: `Chi tiết lỗi: ${launchErrText}. Hãy đóng cửa sổ Minecraft/Java cũ nếu còn chạy ngầm rồi thử lại.`
+      });
+    } else if (isLoaderErr) {
+      causes.unshift({
+        severity: 'high',
+        title: `🧩 Phiên bản Core ${String(loaderType || '').toUpperCase()} không khớp với MC ${mcVersion}`,
+        detail: `Chi tiết lỗi: ${launchErrText}. Hãy chọn lại phiên bản build Core khác hoặc dọn tệp bộ đệm cấu hình.`
+      });
+      addAction({
+        type: 'repair-cache',
+        label: '🧹 Dọn & Tải Lại Cấu Hình Core / Bộ Đệm'
+      });
+    } else if (causes.length === 0) {
+      causes.push({
+        severity: 'high',
+        title: '❌ Quá trình khởi động Minecraft gặp sự cố',
+        detail: launchErrText
+          ? `Chi tiết lỗi: ${launchErrText}. Bạn có thể bấm "Dọn & Sửa Tệp Bộ Đệm Hỏng" nếu nghi lỗi tải tệp, hoặc xem nhật ký kỹ thuật bên dưới.`
+          : 'Quá trình khởi động dừng trước khi cửa sổ game kịp mở. Hãy xem trích đoạn nhật ký kỹ thuật bên dưới.'
+      });
+      addAction({
+        type: 'repair-cache',
+        label: '🧹 Dọn & Sửa Tệp Thư Viện / Phiên Bản Bị Hỏng'
+      });
+    }
+  }
+
+  // Always offer 1-Click Sync All Mods; offer optional Fabric API install button (marked optional so it never spoofs hasTargetedFix for network/unrelated errors)
   addAction({
     type: 'sync-all-mods',
+    optional: true,
     label: `🔄 Đồng bộ & Kiểm tra toàn bộ Mod theo bản ${mcVersion} (${loaderType.toUpperCase()})`
   });
-  if ((loaderType === 'fabric' || loaderType === 'quilt' || (loaderType === 'optifine' && compareMcVersions(mcVersion, '1.14') >= 0)) && !activeMods.some((f) => /fabric-api/i.test(f))) {
+  if ((loaderType === 'fabric' || (loaderType === 'optifine' && compareMcVersions(mcVersion, '1.14') >= 0)) && !activeMods.some((f) => /fabric-api/i.test(f))) {
     addAction({
       type: 'install-mod',
       slug: 'fabric-api',
+      optional: true,
       label: '🧩 Cài bổ sung thư viện nền Fabric API (Khuyên dùng)'
     });
   }
 
   if (causes.length === 0) {
-    if (numericExit !== 0 || Boolean(crashFilePath)) {
-      const errDetail = crashInfo.causedByLine || crashInfo.topErrLine;
+    if (numericExit !== 0 || Boolean(crashFilePath) || Boolean(hsErrPath) || isLaunchError) {
+      const errDetail = launchErrText || crashInfo.causedByLine || crashInfo.topErrLine;
+      const reportHint = crashFilePath ? path.basename(crashFilePath) : (hsErrPath ? path.basename(hsErrPath) : '');
       causes.push({
         severity: 'medium',
-        title: `⚠️ Game vừa dừng đột ngột (Mã thoát: ${numericExit}${crashFilePath ? ` • ${path.basename(crashFilePath)}` : ''})`,
+        title: `⚠️ Game vừa dừng đột ngột (Mã thoát: ${numericExit}${reportHint ? ` • ${reportHint}` : ''})`,
         detail: errDetail
           ? `Nhật ký ghi nhận lỗi: ${errDetail}. Hãy mở mục "Xem trích đoạn nhật ký kỹ thuật" bên dưới hoặc bấm "Tạo link chia sẻ log" để kiểm tra chi tiết.`
           : 'Bác Sĩ chưa xác định chính xác tên tệp .jar gây lỗi từ nhật ký tự động. Hãy mở mục "Xem trích đoạn nhật ký kỹ thuật" bên dưới hoặc bấm "Tạo link chia sẻ log" để xem nguyên nhân chi tiết.'
@@ -11274,21 +12531,22 @@ function analyzeMinecraftCrash({ gameDir, instanceDir, mcVersion = '1.21.4', loa
     }
   }
 
-  const rawLines = (crashReportText || latestLogText || joinedConsole)
+  const rawLines = (launchErrText ? `[LAUNCH ERROR] ${launchErrText}\n` : '') + (crashReportText || hsErrText || latestLogText || joinedConsole)
     .split(/\r?\n/)
-    .filter((l) => /Exception|Error|ModResolution|Incompatible|requires|Caused by:|Description:/i.test(l))
-    .slice(0, 12)
+    .filter((l) => /Exception|Error|ModResolution|Incompatible|requires|Caused by:|Description:|EXCEPTION_ACCESS_VIOLATION|Could not create/i.test(l))
+    .slice(0, 14)
     .join('\n');
-  const rawSnippet = rawLines || combined.slice(-900);
+  const rawSnippet = rawLines.trim() || combined.slice(-900);
 
   return {
     ok: true,
-    hasCrash: numericExit !== 0 || Boolean(crashFilePath),
+    hasCrash: numericExit !== 0 || Boolean(crashFilePath) || Boolean(hsErrPath) || isLaunchError,
+    isLaunchError,
     exitCode: numericExit,
     mcVersion,
     loaderType,
-    crashFilePath,
-    reportName: crashFilePath ? path.basename(crashFilePath) : 'latest.log',
+    crashFilePath: crashFilePath || hsErrPath,
+    reportName: crashFilePath ? path.basename(crashFilePath) : (hsErrPath ? path.basename(hsErrPath) : 'latest.log'),
     causes,
     actions,
     rawSnippet,
@@ -13711,8 +14969,14 @@ const ONLINE_SKIN_PRESETS = {
   }
 };
 
-function fetchBufferHttps(url, timeoutMs = 12000, redirectsLeft = 6, allowedHosts = null) {
+function fetchBufferHttpsOnce(url, timeoutMs = 12000, redirectsLeft = 6, allowedHosts = null) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      fn(val);
+    };
     const safeUrl = String(url || '').replace(
       /^http:\/\/((?:textures\.minecraft\.net|auth\.tlauncher\.org|skinsystem\.ely\.by|littleskin\.cn)\/)/i,
       'https://$1'
@@ -13721,37 +14985,58 @@ function fetchBufferHttps(url, timeoutMs = 12000, redirectsLeft = 6, allowedHost
     try {
       parsedUrl = new URL(safeUrl);
     } catch (_) {
-      return reject(new Error('URL tải Skin không hợp lệ.'));
+      return done(reject, new Error('URL tải Skin không hợp lệ.'));
     }
     if (parsedUrl.protocol !== 'https:') {
-      return reject(new Error('Chỉ cho phép tải tài nguyên qua HTTPS.'));
+      return done(reject, new Error('Chỉ cho phép tải tài nguyên qua HTTPS.'));
     }
     if (Array.isArray(allowedHosts) && !allowedHosts.some((h) => parsedUrl.hostname === h || parsedUrl.hostname.endsWith(`.${h}`))) {
-      return reject(new Error('Nguồn chuyển hướng không nằm trong danh sách máy chủ cho phép.'));
+      return done(reject, new Error('Nguồn chuyển hướng không nằm trong danh sách máy chủ cho phép.'));
     }
-    const req = https.get(safeUrl, { headers: { 'User-Agent': 'BlockWay-Launcher/42.9.3' }, timeout: timeoutMs }, (res) => {
+    const req = https.get(safeUrl, { agent: httpsKeepAliveAgent, headers: { 'User-Agent': 'BlockWay-Launcher/42.9.4' }, timeout: timeoutMs }, (res) => {
+      res.on('error', (err) => done(reject, err));
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
-        if (redirectsLeft <= 0) return reject(new Error('Quá nhiều chuyển hướng khi tải Skin.'));
+        if (redirectsLeft <= 0) return done(reject, new Error('Quá nhiều chuyển hướng khi tải Skin.'));
         const nextUrl = res.headers.location.startsWith('http')
           ? res.headers.location
           : new URL(res.headers.location, safeUrl).toString();
-        return fetchBufferHttps(nextUrl, timeoutMs, redirectsLeft - 1, allowedHosts).then(resolve).catch(reject);
+        return fetchBufferHttpsOnce(nextUrl, timeoutMs, redirectsLeft - 1, allowedHosts).then((v) => done(resolve, v), (e) => done(reject, e));
       }
       if (res.statusCode !== 200) {
         res.resume();
-        return reject(new Error(`HTTP ${res.statusCode}`));
+        const e = new Error(`HTTP ${res.statusCode}`);
+        e.statusCode = res.statusCode;
+        return done(reject, e);
       }
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve(Buffer.concat(chunks)));
+      res.on('end', () => {
+        if (res.complete === false) return done(reject, new Error('Incomplete skin stream'));
+        done(resolve, Buffer.concat(chunks));
+      });
     });
-    req.on('error', reject);
+    req.on('error', (err) => done(reject, err));
     req.on('timeout', () => {
-      req.destroy();
-      reject(new Error('Timeout'));
+      const tErr = new Error('Timeout');
+      tErr.code = 'ETIMEDOUT';
+      req.destroy(tErr);
     });
   });
+}
+
+async function fetchBufferHttps(url, timeoutMs = 12000, redirectsLeft = 6, allowedHosts = null) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      return await fetchBufferHttpsOnce(url, timeoutMs, redirectsLeft, allowedHosts);
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= 2 || !isRetryableNetworkError(err, err?.statusCode)) throw err;
+      await sleepMs(300);
+    }
+  }
+  throw lastErr;
 }
 
 async function searchOnlineSkins({ query = '', category = 'popular', page = 1 } = {}) {
@@ -13981,43 +15266,55 @@ async function installFriendSkinSyncPack({
 
 function fetchJsonShort(url, timeoutMs = 4500, redirectsLeft = 4) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      fn(val);
+    };
     let parsed;
     try {
       parsed = new URL(String(url || ''));
     } catch (_) {
-      return reject(new Error('Invalid URL'));
+      return done(reject, new Error('Invalid URL'));
     }
     if (parsed.protocol !== 'https:') {
-      return reject(new Error('HTTPS required'));
+      return done(reject, new Error('HTTPS required'));
     }
     const req = https.get(parsed.toString(), {
       agent: httpsKeepAliveAgent,
       timeout: timeoutMs,
-      headers: { 'User-Agent': 'BlockWay-Launcher/42.9.3' }
+      headers: { 'User-Agent': 'BlockWay-Launcher/42.9.4' }
     }, (res) => {
+      res.on('error', (err) => done(reject, err));
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
         res.resume();
         const nextUrl = res.headers.location.startsWith('http')
           ? res.headers.location
           : new URL(res.headers.location, parsed.toString()).toString();
-        return fetchJsonShort(nextUrl, timeoutMs, redirectsLeft - 1).then(resolve).catch(reject);
+        return fetchJsonShort(nextUrl, timeoutMs, redirectsLeft - 1).then((v) => done(resolve, v), (e) => done(reject, e));
       }
       if (res.statusCode !== 200) {
         res.resume();
-        return reject(new Error(`HTTP ${res.statusCode}`));
+        return done(reject, new Error(`HTTP ${res.statusCode}`));
       }
-      let raw = '';
-      res.on('data', (chunk) => { raw += chunk; });
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
       res.on('end', () => {
+        if (res.complete === false) return done(reject, new Error('Incomplete response'));
         try {
-          resolve(JSON.parse(raw));
+          done(resolve, JSON.parse(Buffer.concat(chunks).toString('utf8')));
         } catch (err) {
-          reject(err);
+          done(reject, err);
         }
       });
     });
-    req.on('error', reject);
-    req.on('timeout', () => req.destroy(new Error('Timeout')));
+    req.on('error', (err) => done(reject, err));
+    req.on('timeout', () => {
+      const tErr = new Error('Timeout');
+      tErr.code = 'ETIMEDOUT';
+      req.destroy(tErr);
+    });
   });
 }
 
@@ -16118,56 +17415,19 @@ function getHorizonEngineStatus(gameDir = '') {
 }
 
 function downloadFileWithProgress(url, destPath, onProgress, redirectsLeft = 6) {
-  return new Promise((resolve, reject) => {
-    const dir = path.dirname(destPath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    const req = https.get(url, { agent: httpsKeepAliveAgent, headers: { 'User-Agent': 'BlockWay-Launcher/42.6' }, timeout: 45000 }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        res.resume();
-        if (redirectsLeft <= 0) return reject(new Error('Quá nhiều chuyển hướng khi tải tệp'));
-        const nextUrl = res.headers.location.startsWith('http')
-          ? res.headers.location
-          : new URL(res.headers.location, url).toString();
-        return downloadFileWithProgress(nextUrl, destPath, onProgress, redirectsLeft - 1).then(resolve).catch(reject);
+  let lastReport = 0;
+  return downloadFileWithStatus(url, destPath, {
+    redirectsLeft,
+    maxAttempts: 3,
+    timeoutMs: 45000,
+    onChunk: (downloaded, total) => {
+      const now = Date.now();
+      if (typeof onProgress === 'function' && total > 0 && (now - lastReport > 180 || downloaded >= total)) {
+        lastReport = now;
+        const pct = Math.min(100, Math.round((downloaded / total) * 100));
+        onProgress({ task: downloaded, total, percent: pct });
       }
-      if (res.statusCode !== 200) {
-        res.resume();
-        return reject(new Error(`Tải tệp thất bại (HTTP ${res.statusCode})`));
-      }
-      const total = parseInt(res.headers['content-length'] || '0', 10) || 0;
-      let downloaded = 0;
-      let lastReport = 0;
-      const partialPath = `${destPath}.partial`;
-      const file = fs.createWriteStream(partialPath);
-      res.on('data', (chunk) => {
-        downloaded += chunk.length;
-        const now = Date.now();
-        if (onProgress && total > 0 && (now - lastReport > 180 || downloaded >= total)) {
-          lastReport = now;
-          const pct = Math.min(100, Math.round((downloaded / total) * 100));
-          onProgress({ task: downloaded, total, percent: pct });
-        }
-      });
-      res.pipe(file);
-      file.on('finish', () => {
-        file.close(() => {
-          try {
-            fs.renameSync(partialPath, destPath);
-            resolve();
-          } catch (err) {
-            reject(err);
-          }
-        });
-      });
-      const fail = (err) => {
-        try { file.destroy(); } catch (_) {}
-        fs.unlink(partialPath, () => reject(err));
-      };
-      file.on('error', fail);
-      res.on('error', fail);
-    });
-    req.on('timeout', () => req.destroy(new Error('Hết thời gian chờ khi tải gói Engine')));
-    req.on('error', (err) => reject(err));
+    }
   });
 }
 
@@ -17862,10 +19122,11 @@ async function launchHorizonRustClient({
     activeMcProcess = null;
     global.__activeMcProcess = null;
 
-    // Auto-heal on Windows: if Vulkan/Auto crashed right at startup (< 8s), automatically retry once with DirectX 12!
+    // Auto-heal on Windows: if Vulkan/Auto crashed right at startup (< 8s) and NOT manually stopped, automatically retry once with DirectX 12!
     const ranMs = Date.now() - spawnStartedAt;
     if (
       process.platform === 'win32'
+      && !manualForceKilled
       && !_retryDx12
       && desiredGfx !== 'dx12'
       && (code === 1 || code === 101 || (code && code !== 0 && code !== 2))
@@ -17888,8 +19149,8 @@ async function launchHorizonRustClient({
       } catch (_) {}
     }
 
-    cleanupJavaTempAndTrimRam();
-    const effectiveExitCode = (ranMs >= 5000 && !sawRustPanic) ? 0 : code;
+    cleanupJavaTempAndTrimRam(rootDir);
+    const effectiveExitCode = (manualForceKilled || (ranMs >= 5000 && !sawRustPanic)) ? 0 : code;
     callbacks.onClose?.(effectiveExitCode);
   });
 
@@ -18077,5 +19338,14 @@ module.exports = {
   computeOptimalHorizonWorkers,
   ensureHorizonRustWorkspace,
   isMicrosoftTokenFresh,
-  resolveMicrosoftLaunchProfile
+  resolveMicrosoftLaunchProfile,
+  repairLaunchCache,
+  writeFileAtomicSync,
+  isQuickFileNotCorrupt,
+  fetchJson,
+  downloadFile,
+  downloadFirstAvailable,
+  installLegacyForgeFromInstaller,
+  runPool,
+  prepareCustomLoaderJson
 };

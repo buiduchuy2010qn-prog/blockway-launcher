@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob: https:; connect-src 'self' https:; font-src 'self' data:; object-src 'none'; base-uri 'self';" />
-  <title>BlockWay Launcher v42.9.3 PRO — Every World, One Place</title>
+  <title>BlockWay Launcher v42.9.4 PRO — Every World, One Place</title>
   <link rel="icon" href="app-icon.ico" />
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="layout-v33.css" />
@@ -294,7 +294,7 @@
           </div>
           <button class="titlebar-update-btn" id="btnTitlebarCheckUpdate" title="Kiểm tra và cập nhật phiên bản mới từ GitHub">
             <span>BlockWay OTA</span>
-            <strong id="titlebarUpdateVer">v42.9.3</strong>
+            <strong id="titlebarUpdateVer">v42.9.4</strong>
           </button>
           <button class="titlebar-update-btn" id="btnSidebarRustStatus" title="Trạng thái Nhân BlockWay Rust — Bấm để kiểm tra hoặc nâng cấp bản mới từ GitHub">
             <span>🦀 Nhân Rust</span>
@@ -581,11 +581,12 @@
                         <div class="hrw-head">
                           <div class="hrw-title">
                             <span>Nhật ký &amp; Trạng thái Nhân</span>
-                            <small class="hzl-patch-ver-tag">v42.9.3 PRO · UI/UX Pro Max &amp; WCAG AA</small>
+                            <small class="hzl-patch-ver-tag">v42.9.4 PRO · Stability, Retry &amp; Crash Doctor 3.0</small>
                           </div>
                           <button type="button" class="hrw-view-all" id="btnHomeOpenChangelog">Cài đặt ›</button>
                         </div>
                         <ul class="hzl-patch-list">
+                          <li><strong>v42.9.4 PRO</strong>: gia cố toàn diện độ ổn định tải &amp; khởi động (tải tệp nguyên tử qua <code>.part</code> kèm tự thử lại &amp; kiểm tra tính toàn vẹn ZIP/JSON/HTML, tự chữa tệp bộ đệm/asset index hỏng, ngắt tức thì kết nối tải khi bấm <code>✕ HỦY MỞ</code> qua <code>AbortController</code>, nâng cấp <strong>Bác Sĩ Crash 3.0</strong> trung thực không báo sửa giả, đồng bộ nút sửa lẻ với 1-Click, tách biệt lỗi trước khi mở game với crash log cũ &amp; bảo vệ mọi lời gọi IPC nền).</li>
                           <li><strong>v42.9.3 PRO</strong>: nâng cấp giao diện chuẩn <strong>UI/UX Pro Max &amp; WCAG AA</strong> (tăng tương phản chữ &amp; badge trên 3 theme Horizon/Prism/Sakura, vòng focus bàn phím rõ nét, bảo vệ IME tiếng Việt khi nhấn Enter, hỗ trợ <code>prefers-reduced-motion</code> trên WebGL 3D &amp; CSS, thay bộ icon SVG đơn sắc, tinh gọn nút CTA chính và tối ưu bố cục <code>1024×700</code> không cắt nút).</li>
                           <li><strong>v42.9.2 PRO</strong>: hỗ trợ đồng bộ <strong>Skin đa nguồn (Mojang • TLauncher • Ely.by • LittleSkin)</strong>, tự trang bị <code>CustomSkinLoader</code> trên các lõi Mod và gỡ triệt để gói <code>AetherSkinSync.zip</code> khi vào Multiplayer để không nhân bản skin bạn bè.</li>
                           <li><strong>v42.9.1 PRO</strong>: nâng cấp <strong>Bác Sĩ Crash 2.0</strong> bắt chuẩn xác lỗi nạp Mod (<code>NoSuchMethodError</code>, xung đột API giữa 2 Mod, entrypoint Fabric/Forge), chuẩn hóa mã thoát <code>-1</code>, tự tắt đúng Mod gây văng 1-Click &amp; dọn gọn chân hộp thoại 1 hàng.</li>
@@ -1934,7 +1935,7 @@
               </div>
             </div>
             <div class="console-terminal" id="consoleOutput">
-              <div class="log-entry info">[BlockWay Launcher v42.9.3 PRO] Horizon Glass Edition — Sẵn sàng khởi chạy.</div>
+              <div class="log-entry info">[BlockWay Launcher v42.9.4 PRO] Horizon Glass Edition — Sẵn sàng khởi chạy.</div>
             </div>
           </div>
         </section>
@@ -1956,7 +1957,7 @@
                 <svg class="bw-ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg> <span>GitHub Repo</span>
               </button>
               <button class="btn-sync-skin" id="btnCheckUpdate">
-                <svg class="bw-ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg> <span>Kiểm tra cập nhật (<span id="updateBtnText">v42.9.3</span>)</span>
+                <svg class="bw-ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg> <span>Kiểm tra cập nhật (<span id="updateBtnText">v42.9.4</span>)</span>
               </button>
             </div>
           </div>

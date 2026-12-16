@@ -1726,8 +1726,17 @@ test('23. v42.9.3 PRO UI/UX Pro Max: WCAG AA Contrast, Reduced Motion, Keyboard/
   assert.equal(fs.existsSync(path.join(REPO_ROOT, 'src', 'ui', 'minecraft-logo.png')), false, 'Duplicate src/ui/minecraft-logo.png must be deleted');
   assert.equal(mainSrc.includes('src/ui/minecraft-logo.png'), false, 'CRITICAL_OTA_UI_FILES must not reference deleted minecraft-logo.png');
   assert.equal(Boolean(manifest.files['src/ui/minecraft-logo.png']), false, 'ota-manifest.json must not include deleted minecraft-logo.png');
-  assert.equal(pkg.version, '42.9.3', 'package.json must be bumped to 42.9.3');
-  assert.equal(manifest.version, '42.9.3', 'ota-manifest.json must be bumped to 42.9.3');
+  const toSemverTuple = (v) => String(v || '').split('.').map((n) => parseInt(n, 10) || 0);
+  const cmpSemver = (a, b) => {
+    const pa = toSemverTuple(a);
+    const pb = toSemverTuple(b);
+    for (let i = 0; i < 3; i++) {
+      if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+    }
+    return 0;
+  };
+  assert.ok(cmpSemver(pkg.version, '42.9.3') >= 0, 'package.json must be >= 42.9.3');
+  assert.equal(manifest.version, pkg.version, 'ota-manifest.json must stay synced with package.json');
 
   for (const rel of [
     'src/ui/horizon-glass.css',
@@ -1742,4 +1751,824 @@ test('23. v42.9.3 PRO UI/UX Pro Max: WCAG AA Contrast, Reduced Motion, Keyboard/
     assert.equal(raw.includes('\r\n'), false, `${rel} must use pure LF line endings`);
   }
 });
+
+test('24. Reliability, Retry HTTP, Atomic Cache Repair, Honest Crash Doctor 3.0 & Launch Lifecycle Guards', async () => {
+  const http = require('node:http');
+  const AdmZip = require('adm-zip');
+  const Handler = require('minecraft-launcher-core/components/handler');
+  const engine = require('../src/launcher-engine');
+
+  // 24a. Real local HTTP server tests for fetchJson & downloadFile (retry, http redirect, atomic write, corrupt ZIP/truncation guard)
+  let jsonAttempts = 0;
+  let zipAttempts = 0;
+  const goodZip = new AdmZip();
+  goodZip.addFile('META-INF/MANIFEST.MF', Buffer.from('Manifest-Version: 1.0\n', 'utf8'));
+  const goodZipBuf = goodZip.toBuffer();
+
+  const server = http.createServer((req, res) => {
+    if (req.url === '/flaky-json') {
+      jsonAttempts++;
+      if (jsonAttempts === 1) {
+        res.writeHead(503, { 'Content-Type': 'text/plain' });
+        return res.end('Service Unavailable');
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true, attempts: jsonAttempts }));
+    }
+    if (req.url === '/redirect-json') {
+      res.writeHead(302, { Location: '/final-json' });
+      return res.end();
+    }
+    if (req.url === '/final-json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ redirected: true }));
+    }
+    if (req.url === '/flaky-jar') {
+      zipAttempts++;
+      if (zipAttempts === 1) {
+        res.writeHead(502, { 'Content-Type': 'text/plain' });
+        return res.end('Bad Gateway');
+      }
+      res.writeHead(200, { 'Content-Type': 'application/java-archive', 'Content-Length': String(goodZipBuf.length) });
+      return res.end(goodZipBuf);
+    }
+    if (req.url === '/html-as-jar') {
+      const html = Buffer.from('<!DOCTYPE html><html><body>503 Error</body></html>', 'utf8');
+      res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Length': String(html.length) });
+      return res.end(html);
+    }
+    if (req.url === '/big-html-as-jar') {
+      const html = Buffer.from('<!DOCTYPE html><html><body>' + 'X'.repeat(6000) + '</body></html>', 'utf8');
+      res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Length': String(html.length) });
+      return res.end(html);
+    }
+    if (req.url === '/corrupt-bin-jar') {
+      const junk = Buffer.alloc(5000, 0x42);
+      res.writeHead(200, { 'Content-Type': 'application/java-archive', 'Content-Length': String(junk.length) });
+      return res.end(junk);
+    }
+    if (req.url === '/invalid-json') {
+      const badJson = Buffer.from('{"broken": [1, 2,', 'utf8');
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': String(badJson.length) });
+      return res.end(badJson);
+    }
+    if (req.url === '/asset-index.json') {
+      const idx = JSON.stringify({ objects: { 'minecraft/lang/vi_vn.json': { hash: 'aabbccdd11223344', size: 12 } } });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(idx)) });
+      return res.end(idx);
+    }
+    if (req.url.startsWith('/res/')) {
+      const payload = Buffer.from('asset-bytes!', 'utf8');
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(payload.length) });
+      return res.end(payload);
+    }
+    if (req.url === '/truncated-jar') {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': '5000' });
+      res.write(goodZipBuf.subarray(0, 16));
+      return req.socket.destroy();
+    }
+    res.writeHead(404);
+    res.end('Not found');
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-reliability-'));
+
+  try {
+    const flakyRes = await engine.fetchJson(`${baseUrl}/flaky-json`);
+    assert.deepEqual(flakyRes, { ok: true, attempts: 2 }, 'fetchJson must retry 503 and succeed on attempt 2');
+
+    const redirRes = await engine.fetchJson(`${baseUrl}/redirect-json`);
+    assert.deepEqual(redirRes, { redirected: true }, 'fetchJson must follow http:// redirects cleanly');
+
+    const okJarPath = path.join(tmpDir, 'ok.jar');
+    await engine.downloadFile(`${baseUrl}/flaky-jar`, okJarPath);
+    assert.equal(engine.isQuickFileNotCorrupt(okJarPath), true, 'downloadFile must retry 502 and write valid JAR');
+    assert.equal(
+      fs.readdirSync(tmpDir).some((f) => f.includes('.part.')),
+      false,
+      'downloadFile must leave zero .part temp files after atomic rename'
+    );
+
+    const htmlJarPath = path.join(tmpDir, 'bad-html.jar');
+    await assert.rejects(
+      () => engine.downloadFile(`${baseUrl}/html-as-jar`, htmlJarPath),
+      /integrity/i,
+      'downloadFile must reject HTML disguised as a .jar'
+    );
+    assert.equal(fs.existsSync(htmlJarPath), false, 'Rejected HTML-as-JAR must never be committed to destPath');
+
+    // Regression: >4KB HTML error page, 5KB corrupt binary JAR, and invalid JSON must ALL be caught on .part file using destPath extension!
+    const bigHtmlJarPath = path.join(tmpDir, 'big-html.jar');
+    await assert.rejects(
+      () => engine.downloadFile(`${baseUrl}/big-html-as-jar`, bigHtmlJarPath),
+      /integrity/i,
+      'downloadFile must reject >4KB Cloudflare HTML error page disguised as .jar'
+    );
+    assert.equal(fs.existsSync(bigHtmlJarPath), false);
+
+    const corruptBinJarPath = path.join(tmpDir, 'corrupt-bin.jar');
+    await assert.rejects(
+      () => engine.downloadFile(`${baseUrl}/corrupt-bin-jar`, corruptBinJarPath),
+      /integrity/i,
+      'downloadFile must reject 5KB non-ZIP binary disguised as .jar'
+    );
+    assert.equal(fs.existsSync(corruptBinJarPath), false);
+
+    const badJsonPath = path.join(tmpDir, 'corrupt-ver.json');
+    await assert.rejects(
+      () => engine.downloadFile(`${baseUrl}/invalid-json`, badJsonPath),
+      /integrity/i,
+      'downloadFile must reject invalid/truncated .json on .part before atomic rename'
+    );
+    assert.equal(fs.existsSync(badJsonPath), false);
+
+    // Regression: MCLC Handler.prototype.getAssets must self-heal a corrupt cached asset index JSON
+    const { Client } = require('minecraft-launcher-core');
+    const assetsHealRoot = path.join(tmpDir, 'assets-heal-mc');
+    fs.mkdirSync(path.join(assetsHealRoot, 'assets', 'indexes'), { recursive: true });
+    fs.writeFileSync(path.join(assetsHealRoot, 'assets', 'indexes', '1.21.11.json'), '{truncated', 'utf8');
+    const mockClient = new Client();
+    mockClient.options = { root: assetsHealRoot, version: { number: '1.21.11' }, overrides: { url: { resource: `${baseUrl}/res` } } };
+    const mockHandler = new Handler(mockClient);
+    mockHandler.version = { id: '1.21.11', assetIndex: { url: `${baseUrl}/asset-index.json` } };
+    mockHandler.isLegacy = () => false;
+    await mockHandler.getAssets();
+    assert.equal(engine.isQuickFileNotCorrupt(path.join(assetsHealRoot, 'assets', 'indexes', '1.21.11.json')), true, 'getAssets must self-heal corrupt cached asset index JSON');
+    assert.equal(fs.existsSync(path.join(assetsHealRoot, 'assets', 'objects', 'aa', 'aabbccdd11223344')), true, 'getAssets must download asset objects cleanly');
+
+    // Existing valid jar must stay intact if an update download truncates mid-stream
+    await assert.rejects(
+      () => engine.downloadFile(`${baseUrl}/truncated-jar`, okJarPath),
+      'Truncated download must reject'
+    );
+    assert.equal(engine.isQuickFileNotCorrupt(okJarPath), true, 'Atomic .part download must never corrupt existing destination JAR');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+
+  // 24b. repairLaunchCache cleans corrupt cache/jars/mods while preserving valid files and saves
+  try {
+    const repairRoot = path.join(tmpDir, 'repair-mc');
+    const verOkDir = path.join(repairRoot, 'versions', '1.21.11');
+    const verBadDir = path.join(repairRoot, 'versions', 'fabric-loader-0.20.1-1.21.11');
+    const libDir = path.join(repairRoot, 'libraries', 'org', 'example');
+    const modsDir = path.join(repairRoot, 'mods');
+    const saveDir = path.join(repairRoot, 'saves', 'MyWorld');
+    fs.mkdirSync(verOkDir, { recursive: true });
+    fs.mkdirSync(verBadDir, { recursive: true });
+    fs.mkdirSync(libDir, { recursive: true });
+    fs.mkdirSync(modsDir, { recursive: true });
+    fs.mkdirSync(saveDir, { recursive: true });
+
+    fs.writeFileSync(path.join(verOkDir, '1.21.11.jar'), goodZipBuf);
+    fs.writeFileSync(path.join(verOkDir, '1.21.11.json'), JSON.stringify({ id: '1.21.11', mainClass: 'net.minecraft.client.main.Main' }));
+    fs.writeFileSync(path.join(verBadDir, 'fabric-loader-0.20.1-1.21.11.json'), '{truncated');
+    fs.writeFileSync(path.join(libDir, 'valid.jar'), goodZipBuf);
+    fs.writeFileSync(path.join(libDir, 'corrupt-zero.jar'), Buffer.alloc(0));
+    fs.writeFileSync(path.join(libDir, 'corrupt-html.jar'), '<html>503</html>');
+    fs.writeFileSync(path.join(libDir, 'leftover.jar.part.999'), 'partial');
+    fs.writeFileSync(path.join(modsDir, 'good-mod.jar'), goodZipBuf);
+    fs.writeFileSync(path.join(modsDir, 'broken-mod.jar'), Buffer.alloc(0));
+    fs.writeFileSync(path.join(saveDir, 'level.dat'), 'precious-world');
+
+    const rep = engine.repairLaunchCache({ gameDir: repairRoot, mcVersion: '1.21.11', loaderType: 'fabric' });
+    assert.equal(rep.ok, true);
+    assert.equal(rep.totalFixed, 5, 'Should clean 1 corrupt version JSON + 3 corrupt/part libs + quarantine 1 corrupt mod');
+    assert.equal(fs.existsSync(path.join(verBadDir, 'fabric-loader-0.20.1-1.21.11.json')), false);
+    assert.equal(fs.existsSync(path.join(libDir, 'corrupt-zero.jar')), false);
+    assert.equal(fs.existsSync(path.join(libDir, 'corrupt-html.jar')), false);
+    assert.equal(fs.existsSync(path.join(libDir, 'leftover.jar.part.999')), false);
+    assert.equal(fs.existsSync(path.join(modsDir, 'broken-mod.jar')), false);
+    assert.equal(fs.existsSync(path.join(modsDir, 'broken-mod.jar.disabled')), true);
+    // Valid files & saves remain untouched
+    assert.equal(fs.existsSync(path.join(verOkDir, '1.21.11.jar')), true);
+    assert.equal(fs.existsSync(path.join(verOkDir, '1.21.11.json')), true);
+    assert.equal(fs.existsSync(path.join(libDir, 'valid.jar')), true);
+    assert.equal(fs.existsSync(path.join(modsDir, 'good-mod.jar')), true);
+    assert.equal(fs.readFileSync(path.join(saveDir, 'level.dat'), 'utf8'), 'precious-world');
+
+    // 24c. Hardened MCLC Handler.prototype.checkSum rejects corrupt/HTML jars even under fastSkipEnabled
+    const fakeHtmlLib = path.join(tmpDir, 'mclc-bad.jar');
+    fs.writeFileSync(fakeHtmlLib, '<!DOCTYPE html><html>error</html>');
+    const badCheck = await Handler.prototype.checkSum('deadbeef', fakeHtmlLib);
+    assert.equal(badCheck, false, 'checkSum must reject HTML error file masquerading as .jar');
+    assert.equal(fs.existsSync(fakeHtmlLib), false, 'checkSum must remove corrupt jar so MCLC re-downloads cleanly');
+    const goodCheck = await Handler.prototype.checkSum('deadbeef', path.join(libDir, 'valid.jar'));
+    assert.equal(goodCheck, true, 'checkSum fast-path must accept valid PKZIP jar');
+
+    // 24d. toggleLocalAddon handles pre-existing .disabled destination and missing files cleanly on Windows
+    const togRoot = path.join(tmpDir, 'toggle-mc');
+    fs.mkdirSync(path.join(togRoot, 'mods'), { recursive: true });
+    fs.writeFileSync(path.join(togRoot, 'mods', 'dup.jar'), goodZipBuf);
+    fs.writeFileSync(path.join(togRoot, 'mods', 'dup.jar.disabled'), goodZipBuf);
+    const t1 = engine.toggleLocalAddon(togRoot, 'mods', 'dup.jar');
+    assert.equal(t1.ok, true);
+    assert.equal(t1.enabled, false);
+    const tIdem = engine.toggleLocalAddon(togRoot, 'mods', 'dup.jar');
+    assert.equal(tIdem.ok, true);
+    assert.equal(tIdem.alreadyInState, true);
+    const tMissing = engine.toggleLocalAddon(togRoot, 'mods', 'nonexistent.jar');
+    assert.equal(tMissing.ok, false);
+    assert.ok(tMissing.error, 'Missing addon toggle must return descriptive error');
+
+    // 24e. Crash Doctor 3.0: LAUNCH_ERR, System Details exclusion, stale latest.log exclusion, NTSTATUS & low RAM
+    const cdRoot = path.join(tmpDir, 'crash-doctor-3');
+    fs.mkdirSync(path.join(cdRoot, 'mods'), { recursive: true });
+    fs.mkdirSync(path.join(cdRoot, 'crash-reports'), { recursive: true });
+    fs.mkdirSync(path.join(cdRoot, 'logs'), { recursive: true });
+
+    const brokenZip = new AdmZip();
+    brokenZip.addFile('fabric.mod.json', Buffer.from(JSON.stringify({ schemaVersion: 1, id: 'brokenmod', version: '1.0.0', depends: { minecraft: '>=1.21.11' } })));
+    brokenZip.writeZip(path.join(cdRoot, 'mods', 'brokenmod-1.21.11.jar'));
+
+    const innocentZip = new AdmZip();
+    innocentZip.addFile('fabric.mod.json', Buffer.from(JSON.stringify({ schemaVersion: 1, id: 'appleskin', version: '3.0.8', depends: { minecraft: '>=1.21.11' } })));
+    innocentZip.writeZip(path.join(cdRoot, 'mods', 'appleskin-fabric-mc1.21.11-3.0.8.jar'));
+
+    // LAUNCH_ERR with network failure must NEVER report green info "không phát hiện xung đột"
+    // AND must NOT be polluted by a recent crash-report from an earlier game session!
+    fs.writeFileSync(
+      path.join(cdRoot, 'crash-reports', 'crash-prev-session.txt'),
+      '---- Minecraft Crash Report ----\njava.lang.OutOfMemoryError: Java heap space\n',
+      'utf8'
+    );
+    const resNetLaunch = engine.analyzeMinecraftCrash({
+      gameDir: cdRoot,
+      mcVersion: '1.21.11',
+      loaderType: 'fabric',
+      exitCode: 'LAUNCH_ERR',
+      launchError: 'Download failed HTTP 503: https://libraries.minecraft.net/foo.jar'
+    });
+    assert.equal(resNetLaunch.isLaunchError, true);
+    assert.equal(resNetLaunch.hasCrash, true);
+    assert.equal(resNetLaunch.exitCode, -1);
+    assert.ok(resNetLaunch.causes.some((c) => c.severity === 'high' && /mạng/i.test(c.title)));
+    assert.equal(
+      resNetLaunch.causes.some((c) => /Tràn bộ nhớ RAM/i.test(c.title)),
+      false,
+      'LAUNCH_ERR must never be polluted by crash-reports from a previous JVM session'
+    );
+    assert.equal(
+      resNetLaunch.actions.some((a) => !a.optional && a.type === 'install-mod' && a.slug === 'fabric-api'),
+      false,
+      'Generic Fabric API suggestion on a pure network LAUNCH_ERR must be marked optional'
+    );
+
+    // Regression: Hand-dropped mod with valid mcDepSpec >=1.21.1 and filename mc1.21.1 must NOT be falsely flagged on 1.21.11
+    const compatRoot = path.join(tmpDir, 'compat-spec-mc');
+    fs.mkdirSync(path.join(compatRoot, 'mods'), { recursive: true });
+    const balmZip = new AdmZip();
+    balmZip.addFile('fabric.mod.json', Buffer.from(JSON.stringify({ schemaVersion: 1, id: 'balm', version: '21.1.2', depends: { minecraft: '>=1.21.1' } })));
+    balmZip.writeZip(path.join(compatRoot, 'mods', 'balm-fabric-mc1.21.1-21.1.2.jar'));
+    const resCompatSpec = engine.analyzeMinecraftCrash({ gameDir: compatRoot, mcVersion: '1.21.11', loaderType: 'fabric', exitCode: 0 });
+    assert.equal(
+      resCompatSpec.actions.some((a) => a.type === 'disable-mod' && a.fileName === 'balm-fabric-mc1.21.1-21.1.2.jar'),
+      false,
+      'Valid non-wildcard mcDepSpec mod must never be falsely flagged incompatible by filename tag'
+    );
+
+    // Regression: launchMinecraft with broken Java (checkJava -> run:false) must NOT emit premature onClose(1)
+    const badJavaRoot = path.join(tmpDir, 'bad-java-launch');
+    fs.mkdirSync(path.join(badJavaRoot, 'versions', '1.21.11'), { recursive: true });
+    const fakeJavaBin = path.join(tmpDir, 'broken-java.cmd');
+    fs.writeFileSync(fakeJavaBin, '@echo off\r\nexit /b 1\r\n', 'utf8');
+    const prematureCloses = [];
+    await assert.rejects(
+      () => engine.launchMinecraft({
+        authMode: 'offline', username: 'TestPlayer', mcVersion: '1.21.11', loaderType: 'vanilla',
+        ramGB: 2, javaPath: fakeJavaBin, gameDir: badJavaRoot,
+        smartRamCoach: false, deepSmoothEngine: false, gentleSmoothMode: false, crackSkinSync: false
+      }, {
+        onClose: (c) => prematureCloses.push(c)
+      }),
+      /Không thể khởi chạy tiến trình Minecraft/
+    );
+    assert.deepEqual(prematureCloses, [], 'Pre-spawn checkJava failure must throw cleanly without emitting premature onClose(1)');
+
+    // LAUNCH_ERR with corrupt JSON must propose repair-cache action
+    const resCorruptLaunch = engine.analyzeMinecraftCrash({
+      gameDir: cdRoot,
+      mcVersion: '1.21.11',
+      loaderType: 'fabric',
+      exitCode: 'LAUNCH_ERR',
+      launchError: 'Unexpected end of JSON input while reading version manifest'
+    });
+    assert.ok(resCorruptLaunch.actions.some((a) => a.type === 'repair-cache'), 'Corrupt JSON launch error must propose repair-cache');
+
+    // Crash report with System Details listing innocent mod must NOT accuse appleskin
+    fs.writeFileSync(
+      path.join(cdRoot, 'crash-reports', 'crash-now.txt'),
+      [
+        '---- Minecraft Crash Report ----',
+        'Description: Initializing game',
+        "java.lang.RuntimeException: Could not execute entrypoint stage 'main' due to errors, provided by 'brokenmod'!",
+        'Caused by: java.lang.IllegalStateException: Boom',
+        '',
+        '-- System Details --',
+        'Details:',
+        '\tFabric Mods:',
+        '\t\tappleskin: AppleSkin 3.0.8 (appleskin-fabric-mc1.21.11-3.0.8)',
+        '\t\tbrokenmod: BrokenMod 1.0.0'
+      ].join('\n'),
+      'utf8'
+    );
+    // Also plant a 2-day-old stale latest.log with OutOfMemoryError — must be ignored!
+    const staleLog = path.join(cdRoot, 'logs', 'latest.log');
+    fs.writeFileSync(staleLog, 'java.lang.OutOfMemoryError: Java heap space\n', 'utf8');
+    const twoDaysAgo = new Date(Date.now() - 48 * 3600 * 1000);
+    fs.utimesSync(staleLog, twoDaysAgo, twoDaysAgo);
+
+    const resSysDetails = engine.analyzeMinecraftCrash({
+      gameDir: cdRoot,
+      mcVersion: '1.21.11',
+      loaderType: 'fabric',
+      ramGB: 4,
+      exitCode: 4294967295
+    });
+    assert.ok(
+      resSysDetails.actions.some((a) => a.type === 'disable-mod' && a.reason === 'crash-culprit' && a.fileName === 'brokenmod-1.21.11.jar'),
+      'Must accuse brokenmod as crash-culprit'
+    );
+    assert.equal(
+      resSysDetails.actions.some((a) => a.fileName === 'appleskin-fabric-mc1.21.11-3.0.8.jar'),
+      false,
+      'Must NEVER falsely accuse innocent mods listed under -- System Details --'
+    );
+    assert.equal(
+      resSysDetails.causes.some((c) => /Tràn bộ nhớ RAM/i.test(c.title)),
+      false,
+      'Must NEVER blame a 2-day-old stale latest.log for today crash'
+    );
+
+    // Windows NTSTATUS 0xC0000005 (3221225477 -> -1073741819) must be classified as GPU/Native crash
+    const ntRoot = path.join(tmpDir, 'ntstatus-mc');
+    fs.mkdirSync(path.join(ntRoot, 'mods'), { recursive: true });
+    const resNt = engine.analyzeMinecraftCrash({
+      gameDir: ntRoot,
+      mcVersion: '1.21.11',
+      loaderType: 'fabric',
+      exitCode: 3221225477
+    });
+    assert.equal(resNt.exitCode, -1073741819);
+    assert.ok(resNt.causes.some((c) => c.severity === 'high' && c.title.includes('0xC0000005')));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 24f. Wiring & resilience invariants across main.js, preload.js, renderer.js, store-features.js, horizon-glass.js, microsoft-auth.js
+  const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/main.js'), 'utf8');
+  const preloadSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/preload.js'), 'utf8');
+  const rendererSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/ui/renderer.js'), 'utf8');
+  const storeSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/ui/store-features.js'), 'utf8');
+  const glassSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/ui/horizon-glass.js'), 'utf8');
+  const authSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/microsoft-auth.js'), 'utf8');
+  const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/launcher-engine.js'), 'utf8');
+
+  assert.equal(mainSrc.includes('mainWindow?.webContents.send('), false, 'main.js must use safe sendToRenderer() instead of unguarded mainWindow?.webContents.send');
+  assert.ok(mainSrc.includes("ipcMain.handle('crash:repair-cache'"), 'main.js must register crash:repair-cache IPC');
+  assert.ok(mainSrc.includes('function writeFileAtomicMain('), 'main.js must persist config atomically');
+  assert.ok(mainSrc.includes('isCancelled: () => myLaunchSeq !== activeLaunchSeq'), 'mc:launch must support cancellation when force-kill is pressed');
+  assert.ok(preloadSrc.includes('repairLaunchCache:'), 'preload.js must expose repairLaunchCache');
+  assert.ok(rendererSrc.includes('let _loaderBuildSeq = 0;'), 'renderer.js must guard refreshLoaderBuilds against async races');
+  assert.ok(rendererSrc.includes('window.__bwGlobalErrorGuardsBound'), 'renderer.js must register global error/rejection guards');
+  assert.ok(rendererSrc.includes('launchError: errStr'), 'reportLaunchErrorUI must pass launchError to Crash Doctor');
+  assert.ok(storeSrc.includes('let _agreementModalChain = Promise.resolve()'), 'askUserAgreement must queue concurrent dialogs sequentially');
+  assert.ok(storeSrc.includes('const failedNotes = []'), 'executeAutoHealAll must track failures honestly');
+  assert.ok(storeSrc.includes('shouldRunFullModSync'), 'executeAutoHealAll must not blindly run full mod sync on unrelated targeted crashes');
+  assert.ok(glassSrc.includes('notchRafPending') && glassSrc.includes('arrowRafPending'), 'horizon-glass.js ResizeObservers must defer work via rAF');
+  assert.ok(authSrc.includes('new AbortController()'), 'microsoft-auth.js Supabase RPC calls must enforce AbortController timeout');
+  assert.ok(engineSrc.includes('gracefulStopping = true') && engineSrc.includes('25000'), 'launchMinecraft must treat normal Stopping! shutdown cleanly with 25s watchdog');
+  assert.ok(engineSrc.includes('isQuickFileNotCorrupt(partPath, destPath)'), 'downloadFileOnce must pass destPath extension hint into isQuickFileNotCorrupt');
+  assert.ok(engineSrc.includes('function killTrackedProcess('), 'launcher-engine must kill late-cancelled child processes locally without clobbering globals');
+  assert.ok(mainSrc.includes('function downloadWithProgressOnce('), 'main.js auto-updater downloadWithProgress must retry transient errors');
+  assert.ok(rendererSrc.includes('state._uiLaunchSeq') && rendererSrc.includes('state._launchConfirmOpen'), 'renderer.js must guard cancel-relaunch race and double-click confirm dialog');
+  assert.ok(storeSrc.includes('const checkedNotes = []') && storeSrc.includes('completedFixKeys'), 'store-features.js must distinguish no-op checks from real fixes and avoid redundant retries');
+});
+
+test('25. v42.9.4 PRO Abortable Mid-Download Cancel, Forge/NeoForge Mock HTTP Loader Pipeline, Crash Doctor State & IPC Guards', async () => {
+  const http = require('node:http');
+  const AdmZip = require('adm-zip');
+  const { Client } = require('minecraft-launcher-core');
+  const Handler = require('minecraft-launcher-core/components/handler');
+  const engine = require('../src/launcher-engine');
+
+  const goodZip = new AdmZip();
+  goodZip.addFile('META-INF/MANIFEST.MF', Buffer.from('Manifest-Version: 1.0\n', 'utf8'));
+  const goodZipBuf = goodZip.toBuffer();
+
+  // Build >22KB valid ZIP for downloadFirstAvailable size threshold test
+  const bigInstallerZip = new AdmZip();
+  bigInstallerZip.addFile('META-INF/MANIFEST.MF', Buffer.from('Manifest-Version: 1.0\n', 'utf8'));
+  bigInstallerZip.addFile('payload.bin', crypto.randomBytes(24 * 1024));
+  const bigInstallerBuf = bigInstallerZip.toBuffer();
+
+  let slowJarSocketClosed = false;
+  let slowClientReqStarted = null;
+  let slowClientSocketClosed = false;
+  let forgeRetryCount = 0;
+  let poolRequests = 0;
+  const openServerSockets = new Set();
+
+  const server = http.createServer((req, res) => {
+    if (req.url === '/slow-jar') {
+      res.writeHead(200, { 'Content-Type': 'application/java-archive', 'Content-Length': '5000000' });
+      res.write(goodZipBuf.subarray(0, 16));
+      req.on('close', () => { slowJarSocketClosed = true; });
+      res.on('close', () => { slowJarSocketClosed = true; });
+      return;
+    }
+    if (req.url === '/slow-json') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '50000' });
+      res.write('{"partial":');
+      return;
+    }
+    if (req.url === '/slow-client.jar') {
+      res.writeHead(200, { 'Content-Type': 'application/java-archive', 'Content-Length': '5000000' });
+      res.write(goodZipBuf.subarray(0, 16));
+      req.on('close', () => { slowClientSocketClosed = true; });
+      res.on('close', () => { slowClientSocketClosed = true; });
+      if (typeof slowClientReqStarted === 'function') {
+        const fn = slowClientReqStarted;
+        slowClientReqStarted = null;
+        setTimeout(fn, 15);
+      }
+      return;
+    }
+    if (req.url === '/good-jar') {
+      res.writeHead(200, { 'Content-Type': 'application/java-archive', 'Content-Length': String(goodZipBuf.length) });
+      return res.end(goodZipBuf);
+    }
+    if (req.url === '/installer-404.jar') {
+      res.writeHead(404);
+      return res.end('Not found');
+    }
+    if (req.url === '/installer-ok.jar') {
+      res.writeHead(200, { 'Content-Type': 'application/java-archive', 'Content-Length': String(bigInstallerBuf.length) });
+      return res.end(bigInstallerBuf);
+    }
+    if (req.url.startsWith('/pool-item/')) {
+      poolRequests++;
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': '50000' });
+      res.write('chunk');
+      return;
+    }
+    if (req.url.startsWith('/fw/') || req.url.startsWith('/maven/')) {
+      if (req.url.includes('bus-8.0.1.jar')) {
+        forgeRetryCount++;
+        if (forgeRetryCount === 1) {
+          res.writeHead(503, { 'Content-Type': 'text/plain' });
+          return res.end('Transient Maven 503');
+        }
+      }
+      res.writeHead(200, { 'Content-Type': 'application/java-archive', 'Content-Length': String(goodZipBuf.length) });
+      return res.end(goodZipBuf);
+    }
+    res.writeHead(404);
+    res.end('Not found');
+  });
+  server.on('connection', (sock) => {
+    openServerSockets.add(sock);
+    sock.on('close', () => openServerSockets.delete(sock));
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-v4294-'));
+
+  try {
+    // 25a-1. Mid-download AbortController aborts downloadFile promptly, closes socket, and leaves zero .part files
+    const abortJarDest = path.join(tmpDir, 'aborted-midstream.jar');
+    const dlCtrl = new AbortController();
+    const t0 = performance.now();
+    const dlPromise = engine.downloadFile(`${baseUrl}/slow-jar`, abortJarDest, { signal: dlCtrl.signal });
+    setTimeout(() => dlCtrl.abort(), 50);
+    await assert.rejects(
+      () => dlPromise,
+      (err) => err && (err.code === 'LAUNCH_CANCELLED' || err.name === 'AbortError'),
+      'Aborted downloadFile must reject with LAUNCH_CANCELLED / AbortError'
+    );
+    const abortElapsed = performance.now() - t0;
+    assert.ok(abortElapsed < 1500, `downloadFile abort must finish promptly (<1500ms), took ${abortElapsed.toFixed(0)}ms`);
+    assert.equal(fs.existsSync(abortJarDest), false, 'Aborted download must never write destination file');
+    assert.equal(
+      fs.readdirSync(tmpDir).some((f) => f.includes('.part.')),
+      false,
+      'Aborted download must clean up .part temp files'
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(slowJarSocketClosed, true, 'Aborting downloadFile must actively destroy the HTTP socket');
+
+    // 25a-2. fetchJson aborts promptly on AbortSignal
+    const jsonCtrl = new AbortController();
+    const tJson0 = performance.now();
+    const jsonPromise = engine.fetchJson(`${baseUrl}/slow-json`, { signal: jsonCtrl.signal });
+    setTimeout(() => jsonCtrl.abort(), 40);
+    await assert.rejects(
+      () => jsonPromise,
+      (err) => err && (err.code === 'LAUNCH_CANCELLED' || err.name === 'AbortError'),
+      'Aborted fetchJson must reject with LAUNCH_CANCELLED / AbortError'
+    );
+    assert.ok((performance.now() - tJson0) < 1500, 'fetchJson abort must settle promptly');
+
+    // 25a-3. runPool stops scheduling queued items immediately when aborted
+    const poolCtrl = new AbortController();
+    const poolItems = Array.from({ length: 16 }, (_, i) => i);
+    const poolPromise = engine.runPool(poolItems, 2, async (i) => {
+      const p = path.join(tmpDir, `pool-${i}.bin`);
+      if (i === 0) setTimeout(() => poolCtrl.abort(), 45);
+      await engine.downloadFile(`${baseUrl}/pool-item/${i}`, p, { signal: poolCtrl.signal });
+    }, { signal: poolCtrl.signal });
+    await assert.rejects(
+      () => poolPromise,
+      (err) => err && (err.code === 'LAUNCH_CANCELLED' || err.name === 'AbortError'),
+      'runPool must reject immediately when signal aborts'
+    );
+    assert.ok(poolRequests <= 4, `Aborted runPool must not schedule remaining queued items (saw ${poolRequests} requests)`);
+
+    // 25a-4. Full launchMinecraft mid-download cancel via forceKillMinecraft aborts MCLC getJar immediately & allows immediate relaunch
+    const cancelMcRoot = path.join(tmpDir, 'cancel-launch-mc');
+    const cancelVerDir = path.join(cancelMcRoot, 'versions', '1.21.11');
+    fs.mkdirSync(cancelVerDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cancelVerDir, '1.21.11.json'),
+      JSON.stringify({
+        id: '1.21.11',
+        type: 'release',
+        mainClass: 'net.minecraft.client.main.Main',
+        javaVersion: { majorVersion: 21 },
+        downloads: { client: { url: `${baseUrl}/slow-client.jar`, size: 5000000 } },
+        assetIndex: { id: '1.21.11', url: `${baseUrl}/slow-json` },
+        libraries: [],
+        arguments: { game: [], jvm: [] }
+      }, null, 2),
+      'utf8'
+    );
+    const jreHome = path.join(cancelMcRoot, 'runtimes', 'jre-21', 'jdk-21.0.12-jre');
+    const jreBinDir = path.join(jreHome, 'bin');
+    fs.mkdirSync(jreBinDir, { recursive: true });
+    fs.writeFileSync(path.join(jreHome, 'release'), 'JAVA_VERSION="21.0.12"\n', 'utf8');
+    const mockJavaBin = path.join(jreBinDir, process.platform === 'win32' ? 'javaw.exe' : 'java');
+    fs.writeFileSync(mockJavaBin, 'mock-java-bin', 'utf8');
+
+    let userCancelled = false;
+    let cancelStartTs = 0;
+    slowClientReqStarted = () => {
+      cancelStartTs = performance.now();
+      userCancelled = true;
+      engine.forceKillMinecraft({ onlyTracked: true, markManual: true });
+    };
+    const savedCheckJava = Handler.prototype.checkJava;
+    Handler.prototype.checkJava = async () => ({ run: true });
+    try {
+      await assert.rejects(
+        () => engine.launchMinecraft({
+          authMode: 'offline',
+          username: 'CancelTester',
+          mcVersion: '1.21.11',
+          loaderType: 'vanilla',
+          ramGB: 2,
+          javaPath: mockJavaBin,
+          gameDir: cancelMcRoot,
+          smartRamCoach: false,
+          deepSmoothEngine: false,
+          gentleSmoothMode: false,
+          crackSkinSync: false
+        }, {
+          isCancelled: () => userCancelled
+        }),
+        (err) => err && err.code === 'LAUNCH_CANCELLED',
+        'forceKillMinecraft during active MCLC client.jar download must immediately abort launchMinecraft with LAUNCH_CANCELLED'
+      );
+    } finally {
+      Handler.prototype.checkJava = savedCheckJava;
+    }
+    const cancelDelta = cancelStartTs ? (performance.now() - cancelStartTs) : 0;
+    assert.ok(cancelDelta < 1500, `Cancel-during-download must unwind promptly (<1500ms), took ${cancelDelta.toFixed(0)}ms`);
+    assert.equal(fs.existsSync(path.join(cancelVerDir, '1.21.11.jar')), false, 'Cancelled MCLC getJar must not commit partial client.jar');
+    assert.equal(
+      fs.readdirSync(cancelVerDir).some((f) => f.includes('.part.')),
+      false,
+      'Cancelled MCLC getJar must leave zero .part files'
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(slowClientSocketClosed, true, 'forceKillMinecraft must destroy active MCLC download socket');
+
+    // Immediate post-cancel download (simulating immediate Relaunch) must succeed cleanly with zero stale abort state
+    const relaunchJar = path.join(tmpDir, 'relaunch-ok.jar');
+    await engine.downloadFile(`${baseUrl}/good-jar`, relaunchJar);
+    assert.equal(engine.isQuickFileNotCorrupt(relaunchJar), true, 'Fresh download immediately after Cancel must succeed cleanly');
+
+    // 25b. Forge & NeoForge mock HTTP download + getForgedWrapped + downloadToDirectory + installLegacyForgeFromInstaller
+    const installerDest = path.join(tmpDir, 'dl-first-installer.jar');
+    const chosenUrl = await engine.downloadFirstAvailable(
+      [`${baseUrl}/installer-404.jar`, `${baseUrl}/installer-ok.jar`],
+      installerDest
+    );
+    assert.equal(chosenUrl, `${baseUrl}/installer-ok.jar`, 'downloadFirstAvailable must fall back past 404 to valid installer');
+    assert.equal(engine.isQuickFileNotCorrupt(installerDest), true);
+
+    // NeoForge / Modern Forge wrapped installer + getClasses / downloadToDirectory against local mock HTTP
+    const neoRoot = path.join(tmpDir, 'neoforge-mc');
+    const neoInstallerPath = path.join(neoRoot, 'forge-installers', 'neoforge-21.1.99-installer.jar');
+    fs.mkdirSync(path.dirname(neoInstallerPath), { recursive: true });
+    const neoZip = new AdmZip();
+    neoZip.addFile('version.json', Buffer.from(JSON.stringify({
+      id: 'neoforge-21.1.99',
+      inheritsFrom: '1.21.1',
+      mainClass: 'cpw.mods.bootstraplauncher.BootstrapLauncher',
+      libraries: [
+        {
+          name: 'net.neoforged:neoforge:21.1.99',
+          downloads: {
+            artifact: {
+              path: 'net/neoforged/neoforge/21.1.99/neoforge-21.1.99.jar',
+              url: `${baseUrl}/maven/net/neoforged/neoforge/21.1.99/neoforge-21.1.99.jar`,
+              sha1: 'deadbeef'
+            }
+          }
+        },
+        {
+          name: 'net.neoforged:bus:8.0.1',
+          url: `${baseUrl}/maven/`
+        },
+        {
+          name: 'net.neoforged:generated-client:21.1.99',
+          downloads: {
+            artifact: {
+              path: 'net/neoforged/generated-client/21.1.99/generated-client-21.1.99.jar',
+              url: '',
+              sha1: '00000000'
+            }
+          }
+        }
+      ]
+    }), 'utf8'));
+    neoZip.addFile('install_profile.json', Buffer.from(JSON.stringify({
+      libraries: [
+        {
+          name: 'net.neoforged:installertools:2.1.2',
+          downloads: {
+            artifact: {
+              path: 'net/neoforged/installertools/2.1.2/installertools-2.1.2.jar',
+              url: `${baseUrl}/maven/net/neoforged/installertools/2.1.2/installertools-2.1.2.jar`,
+              sha1: 'cafebabe'
+            }
+          }
+        }
+      ]
+    }), 'utf8'));
+    neoZip.writeZip(neoInstallerPath);
+
+    // Plant a corrupt HTML jar at neoforge-21.1.99.jar to prove self-healing & plant valid local-only generated jar to prove preservation
+    const corruptNeoLib = path.join(neoRoot, 'libraries', 'net', 'neoforged', 'neoforge', '21.1.99', 'neoforge-21.1.99.jar');
+    fs.mkdirSync(path.dirname(corruptNeoLib), { recursive: true });
+    fs.writeFileSync(corruptNeoLib, '<!DOCTYPE html><html><body>503 Maven Down</body></html>', 'utf8');
+
+    const localOnlyLib = path.join(neoRoot, 'libraries', 'net', 'neoforged', 'generated-client', '21.1.99', 'generated-client-21.1.99.jar');
+    fs.mkdirSync(path.dirname(localOnlyLib), { recursive: true });
+    fs.writeFileSync(localOnlyLib, goodZipBuf);
+
+    // prepareCustomLoaderJson must reuse valid cached NeoForge installer without hitting remote Maven
+    const neoPrep = await engine.prepareCustomLoaderJson(neoRoot, '1.21.1', 'neoforge', '21.1.99');
+    assert.deepEqual(neoPrep, { type: 'forgeJar', installerJar: neoInstallerPath });
+
+    const neoClient = new Client();
+    neoClient.options = {
+      root: neoRoot,
+      forge: neoInstallerPath,
+      mcPath: path.join(neoRoot, 'versions', '1.21.1', '1.21.1.jar'),
+      version: { number: '1.21.1' },
+      overrides: {
+        url: { mavenForge: `${baseUrl}/maven/`, defaultRepoForge: `${baseUrl}/maven/`, fallbackMaven: `${baseUrl}/maven/` },
+        fw: { baseUrl: `${baseUrl}/fw/`, version: '1.6.0', sh1: 'deadbeef', size: goodZipBuf.length }
+      }
+    };
+    const neoHandler = new Handler(neoClient);
+    neoHandler.version = {
+      id: '1.21.1',
+      libraries: [
+        {
+          name: 'com.mojang:logging:1.2.7',
+          downloads: {
+            artifact: {
+              path: 'com/mojang/logging/1.2.7/logging-1.2.7.jar',
+              url: `${baseUrl}/maven/com/mojang/logging/1.2.7/logging-1.2.7.jar`,
+              sha1: '11223344'
+            }
+          }
+        }
+      ]
+    };
+    const modifyJson = await neoHandler.getForgedWrapped();
+    assert.ok(modifyJson && modifyJson.mainClass === 'io.github.zekerzhayard.forgewrapper.installer.Main', 'getForgedWrapped must produce ForgeWrapper modifyJson');
+    assert.ok(Array.isArray(modifyJson.mavenFiles) && modifyJson.mavenFiles.length >= 1, 'getForgedWrapped must collect installer mavenFiles');
+
+    const resolvedClassLibs = await neoHandler.getClasses(modifyJson);
+    assert.ok(resolvedClassLibs.length >= 4, `Expected >= 4 Forge/NeoForge/Vanilla classpath libs, got ${resolvedClassLibs.length}`);
+    assert.equal(forgeRetryCount, 2, 'downloadToDirectory must retry transient 503 on NeoForge Maven library');
+    assert.equal(engine.isQuickFileNotCorrupt(corruptNeoLib), true, 'downloadToDirectory must self-heal corrupt HTML cached NeoForge jar');
+    assert.equal(engine.isQuickFileNotCorrupt(localOnlyLib), true, 'downloadToDirectory must preserve local-only generated Forge jar');
+    assert.equal(
+      engine.isQuickFileNotCorrupt(path.join(neoRoot, 'libraries', 'net', 'neoforged', 'installertools', '2.1.2', 'installertools-2.1.2.jar')),
+      true,
+      'getClasses must download installer mavenFiles cleanly'
+    );
+    assert.equal(
+      engine.isQuickFileNotCorrupt(path.join(neoRoot, 'libraries', 'io', 'github', 'zekerzhayard', 'ForgeWrapper', '1.6.0', 'ForgeWrapper-1.6.0.jar')),
+      true,
+      'getClasses must download ForgeWrapper jar cleanly'
+    );
+
+    // Legacy Forge 1.12.2 installer extraction & Maven URL normalization
+    const legacyForgeRoot = path.join(tmpDir, 'legacy-forge-mc');
+    const legacyInstallerJar = path.join(legacyForgeRoot, 'forge-installers', 'forge-1.12.2-14.23.5.2847-installer.jar');
+    fs.mkdirSync(path.dirname(legacyInstallerJar), { recursive: true });
+    const legZip = new AdmZip();
+    legZip.addFile('forge-universal.jar', goodZipBuf);
+    legZip.addFile('install_profile.json', Buffer.from(JSON.stringify({
+      install: {
+        path: 'net.minecraftforge:forge:1.12.2-14.23.5.2847',
+        filePath: 'forge-universal.jar'
+      },
+      versionInfo: {
+        id: '1.12.2-forge1.12.2-14.23.5.2847',
+        inheritsFrom: '1.12.2',
+        mainClass: 'net.minecraft.launchwrapper.Launch',
+        libraries: [
+          { name: 'net.minecraftforge:forge:1.12.2-14.23.5.2847' },
+          { name: 'org.ow2.asm:asm-all:5.2', url: 'http://files.minecraftforge.net/maven/' }
+        ]
+      }
+    }), 'utf8'));
+    legZip.writeZip(legacyInstallerJar);
+    const legacyCustomId = engine.installLegacyForgeFromInstaller(legacyForgeRoot, legacyInstallerJar);
+    assert.equal(legacyCustomId, '1.12.2-forge1.12.2-14.23.5.2847');
+    const legacyJson = JSON.parse(fs.readFileSync(path.join(legacyForgeRoot, 'versions', legacyCustomId, `${legacyCustomId}.json`), 'utf8'));
+    assert.equal(legacyJson.libraries[1].url, 'https://maven.minecraftforge.net/', 'Legacy Forge Maven URL must be upgraded to https://maven.minecraftforge.net/');
+  } finally {
+    for (const sock of openServerSockets) {
+      try { sock.destroy(); } catch (_) {}
+    }
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 25c. Round 2 Crash Doctor state tracking, IPC guards, userData icon cache & v42.9.4 PRO release invariants
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const pkgLock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package-lock.json'), 'utf8'));
+  const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'ota-manifest.json'), 'utf8'));
+  const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/main.js'), 'utf8');
+  const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/launcher-engine.js'), 'utf8');
+  const rendererSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/ui/renderer.js'), 'utf8');
+  const storeSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/ui/store-features.js'), 'utf8');
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'src/ui/index.html'), 'utf8');
+  const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+  const docsHtml = fs.readFileSync(path.join(REPO_ROOT, 'docs/index.html'), 'utf8');
+
+  assert.equal(pkg.version, '42.9.4', 'package.json must be bumped to 42.9.4');
+  assert.equal(pkgLock.version, '42.9.4', 'package-lock.json must be bumped to 42.9.4');
+  assert.equal(pkgLock.packages?.['']?.version, '42.9.4', 'package-lock.json root package must be 42.9.4');
+  assert.equal(manifest.version, '42.9.4', 'ota-manifest.json must be bumped to 42.9.4');
+  assert.equal(pkg.build?.asar, false, 'package.json must preserve asar: false');
+  assert.equal(pkg.overrides?.tar, '^8.1.2', 'package.json must preserve overrides.tar ^8.1.2');
+  assert.ok(html.includes('v42.9.4 PRO'), 'src/ui/index.html must include v42.9.4 PRO changelog & header');
+  assert.ok(html.includes('[BlockWay Launcher v42.9.4 PRO]'), 'src/ui/index.html console output must show v42.9.4 PRO');
+  assert.ok(rendererSrc.includes("res?.currentVersion || '42.9.4'"), 'src/ui/renderer.js fallback must be 42.9.4');
+  assert.ok(mainSrc.includes('BlockWay-Launcher/42.9.4') && mainSrc.includes('BlockWay-Updater/42.9.4'), 'src/main.js User-Agents must be 42.9.4');
+  assert.ok(engineSrc.includes('BlockWay-Launcher/42.9.4'), 'src/launcher-engine.js User-Agents must be 42.9.4');
+  assert.ok(readme.includes('BlockWay Launcher v42.9.4 PRO') && readme.includes('## ✨ Điểm mới trong `v42.9.4 PRO`'), 'README.md must document v42.9.4 PRO');
+  assert.ok(docsHtml.includes('BlockWay Launcher v42.9.4 PRO'), 'docs/index.html must reflect v42.9.4 PRO');
+
+  // Crash Doctor individual vs 1-Click deduplication & honest checkedOnlyNoOp status
+  assert.ok(storeSrc.includes('const priorAppliedFixNotes = [];'), 'Crash Doctor must track priorAppliedFixNotes across retries & individual fixes');
+  assert.ok(storeSrc.includes('recordCompletedFix(fixKey,'), 'Individual crash fix handlers must record completed actions in completedFixKeys');
+  assert.equal(
+    /if\s*\(checkedOnlyNoOp\)\s*\{[\s\S]{0,600}setDoctorStatus\([^;]*,\s*true\)/.test(storeSrc),
+    false,
+    'checkedOnlyNoOp must never pass isErr=true to setDoctorStatus'
+  );
+
+  // Guarded background IPC calls across renderer.js & store-features.js
+  assert.ok(/try\s*\{\s*Promise\.resolve\(window\.aetherAPI\?\.setUiScale\?\.\(s\)\)\.catch/.test(rendererSrc), 'ui:set-scale must be safely guarded');
+  assert.ok(/try\s*\{\s*res = await window\.aetherAPI\?\.fetchSkinBase64\?\.\(clean\)/.test(rendererSrc), 'skin:fetch-base64 must be wrapped in try/catch');
+  assert.ok(/try\s*\{\s*res = await window\.aetherAPI\?\.getInstalledVersions\?\.\(state\.gameDir\)/.test(rendererSrc), 'mc:installed-versions must be wrapped in try/catch');
+  assert.ok(/try\s*\{\s*res = await window\.aetherAPI\?\.listWorldBackups\?\.\(state\.gameDir\)/.test(storeSrc), 'worlds:backups-list must be wrapped in try/catch');
+  assert.ok(/try\s*\{\s*res = await window\.aetherAPI\.inspectLocalServer/.test(storeSrc), 'localServer:inspect must be wrapped in try/catch');
+
+  // main.js forceKillMinecraft guard, AbortController propagation & userData .ico cache
+  assert.ok(mainSrc.includes("if (typeof forceKillMinecraft === 'function')"), 'mc:force-kill must guard lazy-loaded forceKillMinecraft');
+  assert.ok(mainSrc.includes('signal: launchAbortController.signal'), 'mc:launch must propagate per-launch AbortSignal');
+  assert.equal(
+    mainSrc.includes("path.join(uiDir, 'app-icon-blockway-v322.ico')") || mainSrc.includes("path.join(__dirname, 'ui', 'app-icon-blockway-v322.ico')"),
+    false,
+    'src/main.js must write cached .ico into app.getPath(userData), never inside src/ui/'
+  );
+  assert.ok(mainSrc.includes("path.join(userDataDir, 'app-icon-blockway-v322.ico')"), 'Cached .ico must reside in app.getPath(userData)');
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'src', 'ui', 'app-icon-blockway-v322.ico')), false, 'No untracked .ico file may exist in src/ui/');
+});
+
 

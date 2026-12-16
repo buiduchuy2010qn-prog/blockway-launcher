@@ -1,4 +1,4 @@
-# ⚡ BlockWay Launcher v42.9.3 PRO — Pure Horizon Glass Unified Edition (`blockway-launcher`)
+# ⚡ BlockWay Launcher v42.9.4 PRO — Pure Horizon Glass Unified Edition (`blockway-launcher`)
 
 <p align="center">
   <img src="src/ui/app-banner.png" alt="BlockWay Launcher — Every World, One Place" width="100%" style="border-radius:14px;" />
@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://buiduchuy2010qn-prog.github.io/blockway-launcher/"><img src="https://img.shields.io/badge/Official_Website-BlockWay_Launcher-0284c7?style=for-the-badge" alt="Website" /></a>
-  <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher/releases/latest"><img src="https://img.shields.io/badge/Release-v42.9.3_PRO-6b4bff?style=for-the-badge" alt="Latest Release" /></a>
+  <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher/releases/latest"><img src="https://img.shields.io/badge/Release-v42.9.4_PRO-6b4bff?style=for-the-badge" alt="Latest Release" /></a>
   <a href="https://github.com/buiduchuy2010qn-prog/blockway-launcher"><img src="https://img.shields.io/badge/Minecraft_1.7.10_to_26.3-8_Core_Loaders_+_Horizon_Rust-f97316?style=for-the-badge" alt="8 Core Loaders" /></a>
 </p>
 
@@ -15,6 +15,17 @@
 🌐 **Trang chủ chính thức:** **[https://buiduchuy2010qn-prog.github.io/blockway-launcher/](https://buiduchuy2010qn-prog.github.io/blockway-launcher/)**
 
 ---
+
+## ✨ Điểm mới trong `v42.9.4 PRO` (Stability, Atomic Retry, Abortable Launch & Crash Doctor 3.0)
+
+- **🛡️ Tải tệp nguyên tử, Tự thử lại & Tự chữa bộ đệm hỏng (`v42.9.4 PRO`):**
+  - Mọi lượt tải tệp JSON/JAR/Mod/Asset/Updater đều ghi tạm qua `.part`, kiểm tra tính toàn vẹn (`PK` + ZIP EOCD / JSON parse / chặn trang lỗi HTML 5xx), tự thử lại khi gặp lỗi mạng thoáng qua (`5xx` / `429` / `ECONNRESET` / `ETIMEDOUT`) và chỉ đổi tên nguyên tử khi tệp đạt chuẩn.
+  - Gia cố MCLC (`checkJava`, `getJar`, `getAssets`, `downloadToDirectory`, `getVersion`) với hàng đợi giới hạn luồng (`runPool`), tự dọn tệp index/jar hỏng và bổ sung nút **Dọn & Sửa bộ đệm khởi động** (`crash:repair-cache`) ngay trong Bác Sĩ Crash.
+- **⚡ Hủy mở game tức thì qua `AbortController` & Sửa lỗi tranh chấp Hủy → Mở lại:**
+  - Truyền `AbortController` / `AbortSignal` xuyên suốt `launchMinecraft`, `fetchJson`, `downloadFile`, `runPool` và toàn bộ pipeline MCLC để khi bấm `✕ HỦY MỞ` lập tức ngắt socket tải đang chạy, dọn tệp `.part` và cho phép mở lại ngay không còn xung đột nền.
+  - Nâng thời gian chờ thoát game an toàn lên `25s`, ghi `config.json` nguyên tử, lưu cache `.ico` về `userData`, bảo vệ mọi lời gọi IPC nền (`try/catch`) và chặn race condition ở bộ chọn phiên bản & hộp thoại xác nhận.
+- **🩺 Bác Sĩ Crash 3.0 Trung Thực (Không báo sửa giả, Đồng bộ sửa lẻ ↔ 1-Click):**
+  - Tách biệt hoàn toàn lỗi khởi động (`LAUNCH_ERR`) khỏi báo cáo crash cũ, loại trừ danh sách `-- System Details --` để không đổ lỗi oan cho mod vô tội, đồng bộ trạng thái `completedFixKeys` giữa nút sửa lẻ với nút `1-Click`, ghi nhận sửa đã xong qua nhiều lần Thử lại và hiển thị trạng thái trung thực khi đồng bộ Mod đã khớp chuẩn.
 
 ## ✨ Điểm mới trong `v42.9.3 PRO` (UI/UX Pro Max & WCAG AA)
 

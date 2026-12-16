@@ -9,6 +9,29 @@ function escapeHtml(val) {
 if (typeof window !== 'undefined' && typeof window.escapeHtml !== 'function') {
   window.escapeHtml = escapeHtml;
 }
+if (typeof window !== 'undefined' && !window.__bwGlobalErrorGuardsBound) {
+  window.__bwGlobalErrorGuardsBound = true;
+  window.addEventListener('error', (ev) => {
+    const msg = String(ev?.message || ev?.error?.message || '');
+    if (/ResizeObserver loop/i.test(msg)) {
+      ev.preventDefault?.();
+      return;
+    }
+    if (msg && typeof appendLog === 'function') {
+      appendLog(`[UI Error] ${msg}`, 'error');
+    }
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    const msg = String(ev?.reason?.message || ev?.reason || '');
+    if (/ResizeObserver loop/i.test(msg)) {
+      ev.preventDefault?.();
+      return;
+    }
+    if (msg && typeof appendLog === 'function') {
+      appendLog(`[UI Async Error] ${msg}`, 'error');
+    }
+  });
+}
 function sanitizeCssBgUrl(rawUrl) {
   const s = String(rawUrl || '').trim();
   if (!s) return 'app-banner-hero.png';
@@ -152,7 +175,9 @@ function applyUiScaleToUI(scale, notify = false) {
     const bv = Math.round((Number(btn.dataset.uiscale) || 1) * 100);
     btn.classList.toggle('active', Math.abs(bv - pct) <= 2);
   });
-  window.aetherAPI?.setUiScale?.(s);
+  try {
+    Promise.resolve(window.aetherAPI?.setUiScale?.(s)).catch(() => {});
+  } catch (_) {}
   if (notify) {
     saveCurrentConfig();
     if (typeof showAetherNotification === 'function') {
@@ -436,7 +461,12 @@ async function loadCharacterSkin(username) {
   preserveOutgoingSkinInCloset();
   syncSkinPresetButtons(clean);
   update3DNameTag(state.authMode === 'microsoft' && state.msProfile?.name ? state.msProfile.name : state.username);
-  const res = await window.aetherAPI.fetchSkinBase64(clean);
+  let res = null;
+  try {
+    res = await window.aetherAPI?.fetchSkinBase64?.(clean);
+  } catch (_) {
+    res = { ok: false };
+  }
   if (res?.ok && res.dataUrl && (res.model === 'slim' || res.model === 'default')) {
     state.skinModel = res.model;
     document.querySelectorAll('.wt-model-btn').forEach((b) => b.classList.toggle('active', b.dataset.model === state.skinModel));
@@ -1198,8 +1228,15 @@ function isVersionInstalledOnDisk(verId) {
 }
 
 async function refreshInstalledVersions() {
-  const res = await window.aetherAPI.getInstalledVersions(state.gameDir);
-  state.installedVersions = res?.ok && Array.isArray(res.list) ? res.list : [];
+  let res = null;
+  try {
+    res = await window.aetherAPI?.getInstalledVersions?.(state.gameDir);
+  } catch (_) {
+    res = { ok: false, list: Array.isArray(state.installedVersions) ? state.installedVersions : [] };
+  }
+  state.installedVersions = res?.ok && Array.isArray(res.list)
+    ? res.list
+    : (Array.isArray(res?.list) ? res.list : []);
   const baseInstalled = state.installedVersions.filter((id) => !/^(fabric-loader|quilt-loader|legacy-fabric-loader|neoforge)-/i.test(id) && !id.toLowerCase().includes('-forge-'));
   const count = baseInstalled.length || state.installedVersions.length;
   const label = document.getElementById('installedCountLabel');
@@ -1256,22 +1293,38 @@ async function updateCrackUuidPreview(name) {
   if (tag && typeof uuid === 'string' && uuid) tag.textContent = `UUID: ${uuid.slice(0, 8)}...`;
 }
 
+let _loaderBuildSeq = 0;
 async function refreshLoaderBuilds() {
+  const reqSeq = ++_loaderBuildSeq;
+  const targetVer = state.selectedVersion;
+  const targetCore = state.selectedCore;
   const loaderSelect = document.getElementById('loaderVersionSelect');
-  if (state.selectedCore === 'vanilla') {
+  if (!loaderSelect) return;
+  if (targetCore === 'vanilla') {
     loaderSelect.innerHTML = '<option value="">Nguyên bản (Không dùng Loader)</option>';
     loaderSelect.disabled = true; state.selectedLoaderVersion = ''; return;
   }
   loaderSelect.disabled = false;
   loaderSelect.innerHTML = '<option value="">Đang tải danh sách build...</option>';
-  const res = await window.aetherAPI.getLoaders(state.selectedVersion, state.selectedCore, state.gameDir);
-  if (!res.ok || !res.data || res.data.length === 0) {
+  let res = null;
+  try {
+    res = await window.aetherAPI.getLoaders(targetVer, targetCore, state.gameDir);
+  } catch (err) {
+    res = { ok: false, error: err?.message || 'Lỗi tải danh sách build' };
+  }
+  // Ignore stale out-of-order responses after rapid version/core switches
+  if (reqSeq !== _loaderBuildSeq || state.selectedVersion !== targetVer || state.selectedCore !== targetCore) {
+    return;
+  }
+  if (!res?.ok || !res.data || res.data.length === 0) {
     loaderSelect.innerHTML = '<option value="">Chưa hỗ trợ bản này</option>';
-    state.selectedLoaderVersion = ''; return;
+    state.selectedLoaderVersion = '';
+    updateSummaryUI();
+    return;
   }
   const keepExisting = state.selectedLoaderVersion && res.data.some((it) => it.version === state.selectedLoaderVersion);
   let chosenVer = keepExisting ? state.selectedLoaderVersion : res.data[0].version;
-  if (!keepExisting && state.selectedCore === 'optifine') {
+  if (!keepExisting && targetCore === 'optifine') {
     const standalone = res.data.find((it) => it.kind === 'standalone');
     if (standalone) chosenVer = standalone.version;
   }
@@ -1287,17 +1340,27 @@ async function refreshLoaderBuilds() {
 
 function renderVersionOptions() {
   const select = document.getElementById('versionSelect');
+  if (!select) return;
   const filtered = state.versions.filter((v) => {
     if (state.versionFilter === 'release') return v.type === 'release';
     if (state.versionFilter === 'snapshot') return v.type === 'snapshot';
     return v.type === 'old_beta' || v.type === 'old_alpha';
   });
-  select.innerHTML = filtered.map((v) => {
+  const hasSelectedInFiltered = filtered.some((v) => v.id === state.selectedVersion);
+  const selectedKnownOutside = !hasSelectedInFiltered && state.selectedVersion && (
+    state.versions.some((v) => v.id === state.selectedVersion) || isVersionInstalledOnDisk(state.selectedVersion)
+  );
+  const displayList = selectedKnownOutside
+    ? [{ id: state.selectedVersion, type: 'custom' }, ...filtered]
+    : filtered;
+  select.innerHTML = displayList.map((v) => {
     const safeId = escapeHtml(v.id);
     return `<option value="${safeId}" ${v.id === state.selectedVersion ? 'selected' : ''}>Minecraft ${safeId}${isVersionInstalledOnDisk(v.id) ? ' ✓ (Đã tải)' : ''}</option>`;
   }).join('');
-  if (filtered.length > 0 && !filtered.some((v) => v.id === state.selectedVersion)) {
-    state.selectedVersion = filtered[0].id; select.value = state.selectedVersion;
+  if (displayList.length > 0 && !displayList.some((v) => v.id === state.selectedVersion)) {
+    state.selectedVersion = displayList[0].id; select.value = state.selectedVersion;
+  } else if (state.selectedVersion) {
+    select.value = state.selectedVersion;
   }
   renderFullVersionTable(); renderQuickVersionGrid(); updateSummaryUI();
 }
@@ -1357,6 +1420,10 @@ function renderFullVersionTable(query = '') {
 function setCore(coreName) {
   const prevCore = state.selectedCore;
   state.selectedCore = coreName;
+  if (prevCore !== coreName) {
+    // Clear stale loaderVersion from previous core so Fabric/Forge never receives 'horizon-auto' or 'Auto-Shader-Zoom'
+    state.selectedLoaderVersion = '';
+  }
   if (isRustCoreName(coreName) && !isRustHorizonVer(state.selectedVersion, coreName)) {
     state._prevPreHorizonVer = state.selectedVersion;
     state.selectedVersion = '1.21.11';
@@ -1402,6 +1469,7 @@ async function selectMcVersionAndCore(mcVer, coreName) {
   }
   if (coreName && coreName !== state.selectedCore) {
     state.selectedCore = coreName;
+    state.selectedLoaderVersion = '';
     document.querySelectorAll('.core-tab-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.core === coreName));
   }
   await refreshLoaderBuilds();
@@ -1593,7 +1661,7 @@ async function reportLaunchErrorUI(rawError, contextTitle = '') {
     cancelText: 'Đóng'
   });
   if (ask?.agreed && typeof window.openCrashDoctorModal === 'function') {
-    window.openCrashDoctorModal('LAUNCH_ERR', true);
+    window.openCrashDoctorModal({ exitCode: 'LAUNCH_ERR', launchError: errStr, autoHealOnOpen: false });
   }
 }
 window.reportLaunchErrorUI = reportLaunchErrorUI;
@@ -1628,7 +1696,12 @@ async function checkAndPromptLauncherUpdate(manualClick = false) {
     if (updBtnText) updBtnText.textContent = '⏳ Đang kiểm tra...';
     if (topUpdVer) topUpdVer.textContent = '⏳ Đang kiểm tra...';
   }
-  const res = await window.aetherAPI.checkForUpdate();
+  let res = null;
+  try {
+    res = await window.aetherAPI.checkForUpdate();
+  } catch (err) {
+    res = { ok: false, error: err?.message || 'Lỗi mạng' };
+  }
   if (!res?.ok) {
     if (manualClick) {
       if (updBtnText) {
@@ -1637,7 +1710,7 @@ async function checkAndPromptLauncherUpdate(manualClick = false) {
       }
       if (topUpdVer) {
         topUpdVer.textContent = '⚠ Lỗi mạng';
-        setTimeout(() => (topUpdVer.textContent = `v${res?.currentVersion || '42.9.3'}`), 2000);
+        setTimeout(() => (topUpdVer.textContent = `v${res?.currentVersion || '42.9.4'}`), 2000);
       }
     }
     return;
@@ -1708,7 +1781,12 @@ async function checkAndPromptLauncherUpdate(manualClick = false) {
     });
   }
 
-  const instRes = await window.aetherAPI.installUpdateNow(res.downloadUrl, res.latestVersion);
+  let instRes = null;
+  try {
+    instRes = await window.aetherAPI.installUpdateNow(res.downloadUrl, res.latestVersion);
+  } catch (err) {
+    instRes = { ok: false, error: err?.message || 'Lỗi tải bản cập nhật' };
+  }
   if (!instRes?.ok) {
     btnAgree.disabled = false;
     btnCancel.classList.remove('hidden');
@@ -3799,8 +3877,11 @@ window.addEventListener('DOMContentLoaded', async () => {
   }
 
   document.getElementById('btnForceKill').onclick = async () => {
+    state._uiLaunchSeq = (state._uiLaunchSeq || 0) + 1;
     state._manualForceKilled = true;
-    await window.aetherAPI.forceKillGame();
+    try {
+      await window.aetherAPI.forceKillGame();
+    } catch (_) {}
     setLaunchUiState('idle', 'Đã dừng Minecraft & giải phóng RAM!');
   };
 
@@ -3812,7 +3893,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     state.pendingQuickWorldFolder = '';
     state.pendingQuickWorldTitle = '';
     state.pendingOneShotServer = '';
-    if (state.isLaunching) return;
+    if (state.isLaunching || state._launchConfirmOpen) return;
     state._manualForceKilled = false;
     if (state.authMode === 'microsoft' && !state.msProfile) {
       document.getElementById('statusText').textContent = '⚠ Vui lòng đăng nhập tài khoản Microsoft Bản Quyền trước!'; return;
@@ -3837,36 +3918,48 @@ window.addEventListener('DOMContentLoaded', async () => {
       const coreDisplay = isNativeHorizon263
         ? '🦀 HORIZON CUSTOM RUST ENGINE (GitHub Đa Bản • Vulkan / DX12)'
         : (isHorizon ? `⚡ HORIZON HYBRID TURBO (${state.selectedVersion})` : state.selectedCore.toUpperCase());
-      const ask = await askUserAgreement({
-        title: isNativeHorizon263
-          ? `🦀 Xác Nhận Khởi Chạy Minecraft ${state.selectedVersion} (Horizon Custom Rust)`
-          : (isHorizon
-            ? `⚡ Xác Nhận Khởi Chạy Minecraft ${state.selectedVersion} (Horizon Hybrid Turbo)`
-            : (isInstalled ? '🚀 Xác Nhận Khởi Chạy Minecraft (Java)' : '📥 Xác Nhận Tải & Khởi Chạy Minecraft')),
-        message: isNativeHorizon263
-          ? `Bạn có đồng ý khởi chạy Minecraft ${state.selectedVersion} bằng ${coreDisplay} (100% mã nguồn Rust tuỳ biến biên dịch từ GitHub riêng • Mở dưới 1 giây • ~250 MB RAM • Lọc đúng kho đồ & lệnh theo từng phiên bản • Tự nâng cấp OTA từ GitHub) ngay bây giờ không?`
-          : (isHorizon
-            ? `Bạn có đồng ý khởi chạy Minecraft ${state.selectedVersion} bằng ${coreDisplay} (Tự động nạp bộ lõi tăng tốc Sodium + Lithium + EntityCulling / OptiFine + 6 tầng mượt Deep Smooth) ngay bây giờ không?`
-            : (isInstalled
-              ? `Bạn có đồng ý khởi chạy Minecraft ${state.selectedVersion} (${coreDisplay}) với ${state.ramGB} GB RAM ngay bây giờ không?`
-              : `Phiên bản Minecraft ${state.selectedVersion} (${coreDisplay}) chưa có trên máy. Bạn có đồng ý tải về và khởi chạy${quickWorldTitle ? ` để vào thẳng thế giới “${quickWorldTitle}”` : ''} không?`)),
-        showDontAsk: isInstalled,
-        agreeText: isNativeHorizon263 ? '🦀 Chạy Horizon Rust Ngay' : (isHorizon ? '⚡ Chạy Horizon Hybrid Ngay' : '✓ Đồng Ý Chạy Game'),
-        cancelText: '✕ Hủy bỏ'
-      });
-      if (!ask.agreed) return;
+      state._launchConfirmOpen = true;
+      let ask;
+      try {
+        ask = await askUserAgreement({
+          title: isNativeHorizon263
+            ? `🦀 Xác Nhận Khởi Chạy Minecraft ${state.selectedVersion} (Horizon Custom Rust)`
+            : (isHorizon
+              ? `⚡ Xác Nhận Khởi Chạy Minecraft ${state.selectedVersion} (Horizon Hybrid Turbo)`
+              : (isInstalled ? '🚀 Xác Nhận Khởi Chạy Minecraft (Java)' : '📥 Xác Nhận Tải & Khởi Chạy Minecraft')),
+          message: isNativeHorizon263
+            ? `Bạn có đồng ý khởi chạy Minecraft ${state.selectedVersion} bằng ${coreDisplay} (100% mã nguồn Rust tuỳ biến biên dịch từ GitHub riêng • Mở dưới 1 giây • ~250 MB RAM • Lọc đúng kho đồ & lệnh theo từng phiên bản • Tự nâng cấp OTA từ GitHub) ngay bây giờ không?`
+            : (isHorizon
+              ? `Bạn có đồng ý khởi chạy Minecraft ${state.selectedVersion} bằng ${coreDisplay} (Tự động nạp bộ lõi tăng tốc Sodium + Lithium + EntityCulling / OptiFine + 6 tầng mượt Deep Smooth) ngay bây giờ không?`
+              : (isInstalled
+                ? `Bạn có đồng ý khởi chạy Minecraft ${state.selectedVersion} (${coreDisplay}) với ${state.ramGB} GB RAM ngay bây giờ không?`
+                : `Phiên bản Minecraft ${state.selectedVersion} (${coreDisplay}) chưa có trên máy. Bạn có đồng ý tải về và khởi chạy${quickWorldTitle ? ` để vào thẳng thế giới “${quickWorldTitle}”` : ''} không?`)),
+          showDontAsk: isInstalled,
+          agreeText: isNativeHorizon263 ? '🦀 Chạy Horizon Rust Ngay' : (isHorizon ? '⚡ Chạy Horizon Hybrid Ngay' : '✓ Đồng Ý Chạy Game'),
+          cancelText: '✕ Hủy bỏ'
+        });
+      } finally {
+        state._launchConfirmOpen = false;
+      }
+      if (!ask?.agreed || state.isLaunching) return;
       if (ask.dontAskAgain) {
         state.skipLaunchConfirm = true;
         saveCurrentConfig();
       }
     }
+    const myUiLaunchSeq = (state._uiLaunchSeq || 0) + 1;
+    state._uiLaunchSeq = myUiLaunchSeq;
+    const launchServerIp = quickWorldFolder ? '' : (oneShotServer || state.serverIp);
     state.activeLaunchContext = null;
     state.lastLaunchContext = {
       isPack: false,
       mcVersion: state.selectedVersion,
       loaderType: state.selectedCore,
       ramGB: state.ramGB,
-      gameDir: state.gameDir
+      gameDir: state.gameDir,
+      serverIp: launchServerIp,
+      worldFolderName: quickWorldFolder || '',
+      worldTitle: quickWorldTitle || ''
     };
     updateSummaryUI();
     setLaunchUiState(
@@ -3882,25 +3975,26 @@ window.addEventListener('DOMContentLoaded', async () => {
               : `Đang khởi tạo Minecraft ${state.selectedVersion} (${state.selectedCore.toUpperCase()})...`)))
     );
 
-    const rawActiveSkin = currentSkinDataUrl || state.cachedSkinDataUrl || createFallbackSteveSkinDataUrl();
-    let finalSkinDataUrl = rawActiveSkin;
-    if (typeof convertSkinTo64x64DataUrl === 'function') {
-      if (state._memoSkinRaw === rawActiveSkin && state._memoSkin64) {
-        finalSkinDataUrl = state._memoSkin64;
-      } else {
-        finalSkinDataUrl = await convertSkinTo64x64DataUrl(rawActiveSkin);
-        state._memoSkinRaw = rawActiveSkin;
-        state._memoSkin64 = finalSkinDataUrl;
-      }
-    }
-
     try {
+      const rawActiveSkin = currentSkinDataUrl || state.cachedSkinDataUrl || createFallbackSteveSkinDataUrl();
+      let finalSkinDataUrl = rawActiveSkin;
+      if (typeof convertSkinTo64x64DataUrl === 'function') {
+        if (state._memoSkinRaw === rawActiveSkin && state._memoSkin64) {
+          finalSkinDataUrl = state._memoSkin64;
+        } else {
+          finalSkinDataUrl = await convertSkinTo64x64DataUrl(rawActiveSkin);
+          state._memoSkinRaw = rawActiveSkin;
+          state._memoSkin64 = finalSkinDataUrl;
+        }
+      }
+      if (myUiLaunchSeq !== state._uiLaunchSeq) return;
+
       const res = await window.aetherAPI.launchGame({
         authMode: state.authMode, username: state.username, crackSkinSync: state.crackSkinSync,
         msProfile: state.msProfile, cloudProfile: state.cloudProfile, mcVersion: state.selectedVersion, loaderType: state.selectedCore,
         loaderVersion: state.selectedLoaderVersion, ramGB: state.ramGB, javaPath: state.javaPath,
         gameDir: state.gameDir, useAikarFlags: state.aikarFlags, fastSkipHash: state.fastSkipHash,
-        hideLauncherOnPlay: state.hideLauncherOnPlay, serverIp: quickWorldFolder ? '' : (oneShotServer || state.serverIp),
+        hideLauncherOnPlay: state.hideLauncherOnPlay, serverIp: launchServerIp,
         worldFolderName: quickWorldFolder || '', autoBackupWorlds: state.autoBackupWorlds !== false,
         autoViLang: state.autoViLang !== false, potatoGraphicsPreset: Boolean(state.potatoGraphicsPreset),
         smartRamCoach: state.smartRamCoach !== false,
@@ -3911,11 +4005,21 @@ window.addEventListener('DOMContentLoaded', async () => {
         cpuCores: state.cpuCores, skinDataUrl: finalSkinDataUrl, skinModel: state.skinModel, winResolution: state.winResolution
       });
 
-      if (!res?.ok) {
+      if (myUiLaunchSeq !== state._uiLaunchSeq) return;
+      if (res?.canceled || state._manualForceKilled) {
+        state._manualForceKilled = false;
+        setLaunchUiState('idle', 'Đã hủy khởi động Minecraft!');
+      } else if (!res?.ok) {
         await reportLaunchErrorUI(res?.error || 'Không thể khởi động Minecraft', `MC ${state.selectedVersion}`);
       }
     } catch (launchErr) {
-      await reportLaunchErrorUI(launchErr, `MC ${state.selectedVersion}`);
+      if (myUiLaunchSeq !== state._uiLaunchSeq) return;
+      if (state._manualForceKilled) {
+        state._manualForceKilled = false;
+        setLaunchUiState('idle', 'Đã hủy khởi động Minecraft!');
+      } else {
+        await reportLaunchErrorUI(launchErr, `MC ${state.selectedVersion}`);
+      }
     }
   };
 
@@ -3949,10 +4053,27 @@ window.addEventListener('DOMContentLoaded', async () => {
       checkAndPromptLauncherUpdate(false);
     }
   }, 30 * 60 * 1000);
-  const verRes = await window.aetherAPI.getVersions();
-  if (verRes.ok && verRes.data?.versions?.length) {
+  let verRes = null;
+  try {
+    verRes = await window.aetherAPI.getVersions();
+  } catch (_) {
+    verRes = { ok: false };
+  }
+  if (verRes?.ok && verRes.data?.versions?.length) {
     state.versions = verRes.data.versions;
     renderVersionOptions(); await refreshLoaderBuilds();
+  } else {
+    // Offline fallback: build selectable version list from locally installed versions + saved version
+    const localIds = new Set();
+    if (state.selectedVersion) localIds.add(state.selectedVersion);
+    for (const instId of (state.installedVersions || [])) {
+      const m = String(instId).match(/(?:^|-)(\d+\.\d+(?:\.\d+)?)$/);
+      if (m && m[1]) localIds.add(m[1]);
+    }
+    state.versions = Array.from(localIds).map((id) => ({ id, type: 'release', releaseTime: '' }));
+    if (state.versions.length > 0) {
+      renderVersionOptions(); await refreshLoaderBuilds();
+    }
   }
 
   window.aetherAPI.onProgress((p) => {
@@ -4001,7 +4122,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     setLaunchUiState('idle', exitMsg);
     if (typeof window.pushTopNotification === 'function') window.pushTopNotification(`🎮 ${exitMsg}`);
     if (!isNormalExit && typeof window.openCrashDoctorModal === 'function') {
-      window.openCrashDoctorModal(code);
+      window.openCrashDoctorModal(code, false);
     }
     state._manualForceKilled = false;
   });

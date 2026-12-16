@@ -1,31 +1,31 @@
 {
-  "version": "42.9.3",
-  "generatedAt": "2026-12-12T13:45:29.516Z",
+  "version": "42.9.4",
+  "generatedAt": "2026-12-16T15:48:03.395Z",
   "algorithm": "sha256",
   "files": {
     "package.json": {
-      "sha256": "9c4b059d56f8bda03207f51e23474477debae1156f2fbac6ba74ad7209b8697e",
-      "size": 2591
+      "sha256": "52093ca9e8034375c3d45a6776c39f7a7ec07581a7cea2f8d24632e8fce162b5",
+      "size": 2598
     },
     "src/aether-cloud-auth.js": {
       "sha256": "52017e2eace13720f3a038dbc216d8df4ff700bac3951788a90793726cc99fd4",
       "size": 100
     },
     "src/launcher-engine.js": {
-      "sha256": "e2ad91383a884ee93b00f6d681f4a5ca1c655e7f5303825d03850c49c69c48cf",
-      "size": 748484
+      "sha256": "e6d1ab1f144706181e61b61be317b5cab41ed89d365c0fc7bb5560fede6f16ac",
+      "size": 801518
     },
     "src/main.js": {
-      "sha256": "3ef228219b702d6ae9bb8d21660303dedb2bbec9851a2a5ce46d4e589da1b440",
-      "size": 131988
+      "sha256": "aaf90bd7e8b331b030ba2035c175fc316116b926071624d14db23570ef216a41",
+      "size": 140312
     },
     "src/microsoft-auth.js": {
-      "sha256": "2f4df2ebb9350106cc951bf9283c357f9dafb2c5fb7c73b19d1e31b709872dfb",
-      "size": 76410
+      "sha256": "215e6fdc183437e813c34aefe8e249fdc0f7cc68f6a53f2bb90a93425c3ea25c",
+      "size": 76693
     },
     "src/preload.js": {
-      "sha256": "8f421a7b3ed8f27be253977588e7c30ccea0078882f4cda22b604431da09f729",
-      "size": 16418
+      "sha256": "1c971c2eeee7cf2703ba2b923370ab5aa3d9fbb7a2004275f75d411e46b0dd02",
+      "size": 16501
     },
     "src/ui/app-banner-hero.png": {
       "sha256": "92ee9d30e1aebfb481190a35b3fd7443c0c99bf470762e7ac577695dfd983661",
@@ -80,12 +80,12 @@
       "size": 96145
     },
     "src/ui/horizon-glass.js": {
-      "sha256": "c3bde92f2aa9620f6c2ecd17d7b172792bbf5c8f5a9471d2a05150e159b10161",
-      "size": 31314
+      "sha256": "4d8fc9912a3cd2793a5a8a78c9fa0eb2f2c48745c8bd6a1d4768369832f088bf",
+      "size": 31758
     },
     "src/ui/index.html": {
-      "sha256": "5c943876e7b3f9fb9da945c9cab01d8c14f685e7e8dfb6b2fe003734a00dbd81",
-      "size": 255171
+      "sha256": "8afe5deeee612662ba822911c120fca2e44869309eb095a64dfccab5009ed169",
+      "size": 255834
     },
     "src/ui/installer-eula.txt": {
       "sha256": "9f493c67ec1d18ce85b7dd0c43283182b37962f80219a189b4703b649f16e94c",
@@ -96,16 +96,16 @@
       "size": 266141
     },
     "src/ui/renderer.js": {
-      "sha256": "cf498f5f4620f2a218a7e06463bd9e2bbc51211ce2f83635d57678db88cb2e63",
-      "size": 191752
+      "sha256": "d2906ca76c901227080114bcea4cf2f47979244c9b6c6c4b1db94e61e6b605b6",
+      "size": 196168
     },
     "src/ui/skinview3d.bundle.js": {
       "sha256": "e2a60ce607f2169e24b18bfd6e5214113b66f30d92e23f9a021ebbd4b21c08d3",
       "size": 477198
     },
     "src/ui/store-features.js": {
-      "sha256": "31a12db1776af09dcf538cfbac911709cd4e18980d93df2c28447bccfe9582e3",
-      "size": 527811
+      "sha256": "baeb6c18faf3d7ea9028802c8c896125fb6739707f2da6eef20f8a11d1e9f539",
+      "size": 544297
     },
     "src/ui/styles.css": {
       "sha256": "7b942245d70a9cc56ab3107a4c67ed64da15e619a7d6b0402457148403961048",
